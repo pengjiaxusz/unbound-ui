@@ -739,7 +739,8 @@ impl LayoutEngine {
 
     /// 仅重新求解指定的重布局边界子树。
     ///
-    /// 单个边界直接使用持久化树（完全零分配）。多个边界由于结构上互不相交，
+    /// 单个边界若为根节点则直接走持久化树全量求解；非根边界通过独立临时树求解，
+    /// 避免覆写持久化 `TaffyTree` 中父容器缓存的相对坐标。多个边界由于结构上互不相交，
     /// 各自在私有树中并行求解。
     ///
     pub fn solve_boundaries(
@@ -820,73 +821,71 @@ impl LayoutEngine {
         }
     }
 
-    /// 在持久化树上重新求解单个子树。
+    /// 重新求解单个重布局边界子树。
+    ///
+    /// 根节点直接复用持久化树；非根边界先同步持久化树再通过 [`solve_isolated`]
+    /// 在独立临时 `TaffyTree` 中求解，避免 `compute_layout_with_measure` 将非根边界在
+    /// `self.taffy` 中的 `final_layout.location` 覆写为 `(0, 0)` 而毒化后续全量 `solve` 的父容器缓存。
     pub fn solve_subtree(
         &mut self,
         world: &mut UiWorld,
         boundary: NodeId,
         viewport: Vec2,
     ) -> LayoutStats {
-        if !self.map.contains_key(&boundary) {
-            // 未知子树：全量求解是唯一正确的做法。
-            let root = world.root();
+        let root = world.root();
+        if boundary == root || !self.map.contains_key(&boundary) {
             return self.solve(world, root, viewport);
         }
         let sync_start = std::time::Instant::now();
         self.sync(world, boundary);
         let sync_us = sync_start.elapsed().as_micros() as u64;
 
-        let taffy_root = self.map[&boundary];
         // Taffy 会根据子节点计算*根*节点尺寸，因此必须以边界原有的空间作为约束求解子树：
         // 这样 `width: 100%` 的子节点才能相对于包含块解析，
         // 否则将无参照可依并塌缩为零。
-        //
-        let prev_space = self.rects.get(&boundary).map_or(viewport, |r| r.size);
+        let prev_size = self
+            .rects
+            .get(&boundary)
+            .map_or_else(|| world.node(boundary).rect.size, |r| r.size);
         let (fixed_w, fixed_h) = definite_size(world, boundary);
         let space = Vec2::new(
-            fixed_w.unwrap_or(prev_space.x),
-            fixed_h.unwrap_or(prev_space.y),
+            fixed_w.unwrap_or(if prev_size.x > 0.0 {
+                prev_size.x
+            } else {
+                viewport.x
+            }),
+            fixed_h.unwrap_or(if prev_size.y > 0.0 {
+                prev_size.y
+            } else {
+                viewport.y
+            }),
         );
         let start = std::time::Instant::now();
-        {
-            let world_ref: &UiWorld = world;
-            let taffy = &mut self.taffy;
-            let _ = taffy.compute_layout_with_measure(
-                taffy_root,
-                available(space),
-                |input: LayoutInput,
-                 _node: taffy::NodeId,
-                 ctx: Option<&mut NodeId>,
-                 style: &Style| {
-                    // Taffy 可能对其带上下文创建的任何节点调用测量函数（包括普通容器）。
-                    // 委托 `taffy::compute_leaf_layout` 解析自身样式尺寸，避免无子节点且
-                    // `known_dimensions` 为 `NONE` 时丢失 `style.size`。
-                    //
-                    measure_leaf(input, style, ctx.map(|c| *c), world_ref)
-                },
-            );
-        }
+        let chunk = solve_isolated(world, boundary, space);
         let taffy_us = start.elapsed().as_micros() as u64;
 
-        let visited = self.collect(world, boundary);
-        let changed = core::mem::take(&mut self.changed);
+        let placement = world.node(boundary).rect;
+        let visited = chunk.len() as u32;
+        self.changed.clear();
+        for (id, r) in chunk {
+            self.rects.insert(id, r);
+            self.changed.push(id);
+        }
         // 子树以该边界为根求解，因此边界自身的矩形位置会回到原点——
         // 但在完整树中它位于父节点放置的位置。保留父节点给定的位置，
         // 仅从本次求解中提取尺寸。
-        //
-        let placement = world.node(boundary).rect;
-        let (fixed_width, fixed_height) = definite_size(world, boundary);
         if let Some(rect) = self.rects.get_mut(&boundary) {
             rect.origin = placement.origin;
             // 样式固定的尺寸属于节点自身：Taffy 会根据内容计算根节点尺寸，
             // 因此必须恢复样式固定的尺寸。
-            if let Some(width) = fixed_width {
+            if let Some(width) = fixed_w {
                 rect.size.x = width;
             }
-            if let Some(height) = fixed_height {
+            if let Some(height) = fixed_h {
                 rect.size.y = height;
             }
         }
+        let changed = core::mem::take(&mut self.changed);
         world.apply_rects_from(&self.rects, &changed, boundary);
         self.changed = changed;
         LayoutStats {
@@ -1634,5 +1633,83 @@ mod tests {
         fresh.solve(&mut w, root, viewport);
         assert_eq!(engine.rect(root), fresh.rect(root));
         assert_eq!(engine.rect(flow), fresh.rect(flow));
+    }
+
+    /// 3 列 Flex Row 中仅标脏第 2 列 `RELAYOUT_BOUNDARY` 并执行 `solve_boundaries` 后，
+    /// 再次触发全量 `solve` 时，第 2 列 `rect.origin` 必须保持第 2 列坐标而不坍缩到 `(0, 0)`。
+    #[test]
+    fn single_boundary_solve_does_not_poison_taffy_location_cache_on_subsequent_full_solve() {
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(600.0);
+        w.node_mut(root).desc.height = Dim::px(200.0);
+        w.node_mut(root).desc.direction = FlexDirection::Row as u8;
+        w.node_mut(root).desc.gap_column = 10.0;
+
+        let col0 = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(150.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let col1 = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(150.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let col2 = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(150.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        assert!(w.node(col0).is_relayout_boundary());
+        assert!(w.node(col1).is_relayout_boundary());
+        assert!(w.node(col2).is_relayout_boundary());
+
+        let inner_label = w.insert(
+            col1,
+            RawNodeDesc::text().flags(NodeFlags::MEASURE_TEXT),
+            loc(),
+        );
+        w.node_mut(inner_label).measure = Some(Vec2::new(60.0, 16.0));
+
+        let viewport = Vec2::new(600.0, 200.0);
+        let mut engine = LayoutEngine::new();
+        engine.solve(&mut w, root, viewport);
+        w.clear_dirty();
+
+        let expected_col0 = Vec2::new(0.0, 0.0);
+        let expected_col1 = Vec2::new(160.0, 0.0);
+        let expected_col2 = Vec2::new(320.0, 0.0);
+        assert_eq!(w.node(col0).rect.origin, expected_col0);
+        assert_eq!(w.node(col1).rect.origin, expected_col1);
+        assert_eq!(w.node(col2).rect.origin, expected_col2);
+
+        // 仅标脏第 2 列并执行单边界增量求解。
+        w.mark_layout_dirty(col1);
+        let boundaries = w.dirty_boundaries();
+        assert_eq!(boundaries, vec![col1]);
+        engine.solve_boundaries(&mut w, &boundaries, viewport);
+        assert_eq!(w.node(col1).rect.origin, expected_col1);
+
+        // 触发一次全量 solve（命中父容器 Taffy 缓存）：第 2 列绝不能坍缩到 (0, 0)。
+        engine.solve(&mut w, root, viewport);
+        assert_eq!(
+            engine.rect(col1).expect("col1 rect").origin,
+            expected_col1,
+            "single-boundary solve must not poison cached Taffy location for column 2"
+        );
+        assert_eq!(
+            w.node(col1).rect.origin,
+            expected_col1,
+            "world rect origin for column 2 must stay at column 2 after full solve"
+        );
+        assert_eq!(w.node(col0).rect.origin, expected_col0);
+        assert_eq!(w.node(col2).rect.origin, expected_col2);
     }
 }

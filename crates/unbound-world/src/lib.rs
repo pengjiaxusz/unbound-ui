@@ -731,6 +731,10 @@ impl UiWorld {
     }
 
     /// 当节点布局描述符发生变更时替换它，并同步派生运行时状态与脏标记。
+    ///
+    /// 仅变更绘制属性（如 `fill`、`border_color`、`text_color`、`shadow_*`、`opacity`、
+    /// `transform`、`z_index`、`cursor_icon` 或颜色编码标志位）时仅标 `paint_dirty`
+    /// （若裁剪容器圆角变化则同步刷新裁剪链），避免高频触发不必要的局部布局求解。
     pub fn set_desc(&mut self, id: NodeId, desc: RawNodeDesc) {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
@@ -753,21 +757,34 @@ impl UiWorld {
             || node.desc.aspect_ratio.to_bits() != desc.aspect_ratio.to_bits()
             || node.desc.align_self != desc.align_self
             || node.desc.position != desc.position
-            || node.desc.display != desc.display;
+            || node.desc.display != desc.display
+            || node.desc.grid_col_start != desc.grid_col_start
+            || node.desc.grid_col_span != desc.grid_col_span
+            || node.desc.grid_row_start != desc.grid_row_start
+            || node.desc.grid_row_span != desc.grid_row_span;
+        let layout_changed =
+            outer_geometry_changed || layout_inner_or_grid_changed(&node.desc, &desc);
+        let radius_changed = node.desc.radius != desc.radius;
         let was_boundary = node.is_relayout_boundary();
         let preserved = node.state & (NodeState::LAID_OUT | NodeState::VIRTUALIZED);
         node.desc = desc;
         node.state = state_from_desc(&node.desc) | preserved;
         let is_boundary = node.is_relayout_boundary();
+        let clips_children = node.state.contains(NodeState::CLIPS_CHILDREN);
         if was_boundary != is_boundary {
             self.mark_topology_dirty();
-        } else {
+        } else if layout_changed {
             self.mark_layout_dirty(id);
             // 即使节点自身是 RELAYOUT_BOUNDARY，其外框尺寸/绝对定位 inset 变更仍由父节点排版决定，
             // 必须同步标脏父节点，防止局部 solve_boundaries 锁死旧 origin 导致兄弟节点重叠错位。
             if outer_geometry_changed && is_boundary && parent != id {
                 self.mark_layout_dirty(parent);
             }
+        } else {
+            if radius_changed && clips_children {
+                self.fold_clips(id);
+            }
+            self.mark_paint_dirty(id);
         }
     }
 
@@ -1157,6 +1174,37 @@ impl UiWorld {
     pub fn full_layout_cost(&self) -> usize {
         self.nodes.len()
     }
+}
+
+/// 判断节点描述符中影响内部布局、文本排版、网格模板或裁剪/可见性结构的字段是否发生变化。
+///
+/// 与 `set_desc` 中的 `outer_geometry_changed` 配合使用：两者均为 `false` 时，
+/// 表示此次变更仅涉及纯绘制或非几何行为字段，只需标记 `paint_dirty`。
+fn layout_inner_or_grid_changed(old: &RawNodeDesc, new: &RawNodeDesc) -> bool {
+    const LAYOUT_FLAGS: u32 = NodeFlags::CLIP.bits()
+        | NodeFlags::SCROLL_X.bits()
+        | NodeFlags::SCROLL_Y.bits()
+        | NodeFlags::HIDDEN.bits()
+        | NodeFlags::WRAP.bits()
+        | NodeFlags::RELAYOUT_BOUNDARY.bits()
+        | NodeFlags::MEASURE_TEXT.bits()
+        | NodeFlags::VIRTUALIZED.bits()
+        | NodeFlags::PORTAL_ROOT.bits();
+    old.padding != new.padding
+        || old.gap_row.to_bits() != new.gap_row.to_bits()
+        || old.gap_column.to_bits() != new.gap_column.to_bits()
+        || old.border_width.to_bits() != new.border_width.to_bits()
+        || old.font_size.to_bits() != new.font_size.to_bits()
+        || old.line_height.to_bits() != new.line_height.to_bits()
+        || old.tag != new.tag
+        || old.direction != new.direction
+        || old.align_items != new.align_items
+        || old.justify != new.justify
+        || (old.flags & LAYOUT_FLAGS) != (new.flags & LAYOUT_FLAGS)
+        || old.grid_cols != new.grid_cols
+        || old.grid_rows != new.grid_rows
+        || old.grid_col_count != new.grid_col_count
+        || old.grid_row_count != new.grid_row_count
 }
 
 /// 根据节点描述符计算派生状态位（`RELAYOUT_BOUNDARY`、`CLIPS_CHILDREN`、`SCROLLABLE` 等）。
@@ -1838,5 +1886,64 @@ mod tests {
         let child = w.insert(root, RawNodeDesc::container().size(10.0, 10.0), loc());
         w.remove(child);
         let _ = w.node_mut(child);
+    }
+
+    #[test]
+    fn set_desc_paint_only_changes_mark_paint_dirty_without_layout_dirty() {
+        let (mut w, root) = world();
+        let base = RawNodeDesc::container()
+            .size(160.0, 90.0)
+            .flags(NodeFlags::CLIP);
+        let card = w.insert(root, base, loc());
+        w.clear_dirty();
+
+        // 纯绘制属性变更（fill、border_color、opacity、transform、FILL_RGBA 等）仅标 paint_dirty。
+        let mut paint_updated = base;
+        paint_updated.fill = unbound_abi::pack_rgba8([32, 64, 96, 255]);
+        paint_updated.border_color = unbound_abi::pack_rgba8([255, 255, 255, 128]);
+        paint_updated.opacity = 0.75;
+        paint_updated.flags |= NodeFlags::FILL_RGBA.bits() | NodeFlags::BORDER_RGBA.bits();
+        w.set_desc(card, paint_updated);
+
+        let stats = w.stats();
+        assert_eq!(
+            stats.paint_dirty, 1,
+            "paint-only update must mark paint_dirty"
+        );
+        assert_eq!(
+            stats.layout_dirty, 0,
+            "paint-only update must not mark layout_dirty"
+        );
+        assert!(!stats.topology_dirty);
+
+        // 几何/内边距变更必须标记 layout_dirty。
+        w.clear_dirty();
+        let mut padding_updated = paint_updated;
+        padding_updated.padding = Edges::all(12.0);
+        w.set_desc(card, padding_updated);
+        assert!(
+            w.stats().layout_dirty > 0,
+            "padding change must mark layout_dirty"
+        );
+
+        // 字体尺寸变更（影响文本排版）必须标记 layout_dirty。
+        w.clear_dirty();
+        let mut font_updated = padding_updated;
+        font_updated.font_size = 18.0;
+        w.set_desc(card, font_updated);
+        assert!(
+            w.stats().layout_dirty > 0,
+            "font_size change must mark layout_dirty"
+        );
+
+        // 边框宽度变更（影响盒模型）必须标记 layout_dirty。
+        w.clear_dirty();
+        let mut border_updated = font_updated;
+        border_updated.border_width = 2.0;
+        w.set_desc(card, border_updated);
+        assert!(
+            w.stats().layout_dirty > 0,
+            "border_width change must mark layout_dirty"
+        );
     }
 }
