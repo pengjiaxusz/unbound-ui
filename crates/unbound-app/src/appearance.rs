@@ -267,6 +267,20 @@ impl WindowAppearance {
         caps: AppearanceCaps,
         theme: ThemeKind,
     ) -> AppearanceDiff {
+        if matches!(
+            intent,
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent))
+        ) {
+            let plan = BackdropPlan::transparent(caps.premultiplied_alpha_supported);
+            let target_channel = if caps.premultiplied_alpha_supported {
+                BackdropChannel::Dwm(WindowBackdropMaterial::Transparent)
+            } else {
+                BackdropChannel::Off
+            };
+            let target_clear_alpha = plan.clear_alpha;
+            return self.sync_targets(&plan, target_channel, false, target_clear_alpha, theme);
+        }
+
         let (selection, accent_tint_argb, is_open) = match intent {
             AppearanceIntent::Material(None | Some(WindowBackdropMaterial::None)) => (
                 BackdropSelection {
@@ -276,6 +290,9 @@ impl WindowAppearance {
                 unbound_backdrop::DEFAULT_ACRYLIC_TINT_ARGB,
                 false,
             ),
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent)) => {
+                unreachable!("Transparent intent handled above")
+            }
             AppearanceIntent::Material(Some(WindowBackdropMaterial::System)) => (
                 BackdropSelection {
                     material: MaterialKind::FollowSystem,
@@ -352,7 +369,6 @@ impl WindowAppearance {
         theme: ThemeKind,
     ) -> AppearanceDiff {
         let (target_channel, target_lock_mica) = backdrop_channel_request(plan);
-        let dark = matches!(theme, ThemeKind::Dark);
 
         // 优先级：意图关闭 -> 保留宿主设置值（默认 1.0）；意图开启 -> 计划派生值，且非预乘强制 1.0。
         let target_clear_alpha = if is_open {
@@ -365,9 +381,27 @@ impl WindowAppearance {
             self.host_clear_alpha.unwrap_or(1.0)
         };
 
+        self.sync_targets(
+            plan,
+            target_channel,
+            target_lock_mica,
+            target_clear_alpha,
+            theme,
+        )
+    }
+
+    /// 按已解析的目标通道、失焦锁定与清屏 Alpha 执行增量比对与账本落账。
+    fn sync_targets(
+        &mut self,
+        plan: &BackdropPlan,
+        target_channel: BackdropChannel,
+        target_lock_mica: bool,
+        target_clear_alpha: f32,
+        theme: ThemeKind,
+    ) -> AppearanceDiff {
         // Windows 窗口沉浸式深色模式（DWMWA_USE_IMMERSIVE_DARK_MODE）是所有窗口通用的系统外观，
         // 无论是否开启原生后景材质，深色标记都必须在首帧或主题切换时正常同步并逐帧去重。
-        let target_dark_mode = dark;
+        let target_dark_mode = matches!(theme, ThemeKind::Dark);
 
         let diff_channel = if target_channel != self.applied_channel {
             Some(target_channel)
@@ -528,5 +562,80 @@ mod tests {
             tr.effective_backdrop_theme(),
         );
         assert_eq!(done.dark_mode, None);
+    }
+
+    #[test]
+    fn transparent_intent_round_trips_with_mica_tabbed_and_none() {
+        let caps = AppearanceCaps::new(Some(22631), true, true);
+        let mut ledger = WindowAppearance::new();
+
+        let to_transparent = ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent)),
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(
+            to_transparent.channel,
+            Some(BackdropChannel::Dwm(WindowBackdropMaterial::Transparent))
+        );
+        assert_eq!(to_transparent.clear_alpha, Some(0.0));
+        assert_eq!(to_transparent.lock_mica, None);
+        assert_eq!(ledger.applied_clear_alpha(), 0.0);
+
+        // 重复同步幂等零写入。
+        let repeat = ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent)),
+            caps,
+            ThemeKind::Dark,
+        );
+        assert!(!repeat.has_changes());
+
+        // 切换至 Tabbed：通道切换且清屏保持 0.0，同时开启失焦锁定。
+        let to_tabbed = ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Tabbed)),
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(
+            to_tabbed.channel,
+            Some(BackdropChannel::Dwm(WindowBackdropMaterial::Tabbed))
+        );
+        assert_eq!(to_tabbed.clear_alpha, None);
+        assert_eq!(to_tabbed.lock_mica, Some(true));
+
+        // 切回 Transparent：关闭失焦锁定、清屏仍为 0.0。
+        let back_transparent = ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent)),
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(
+            back_transparent.channel,
+            Some(BackdropChannel::Dwm(WindowBackdropMaterial::Transparent))
+        );
+        assert_eq!(back_transparent.clear_alpha, None);
+        assert_eq!(back_transparent.lock_mica, Some(false));
+
+        // 切换至 None：恢复不透明清屏 1.0。
+        let to_none = ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::None)),
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(to_none.channel, Some(BackdropChannel::Off));
+        assert_eq!(to_none.clear_alpha, Some(1.0));
+        assert_eq!(ledger.applied_clear_alpha(), 1.0);
+
+        // 表面不支持预乘 Alpha 时，Transparent 安全回退为 Off + clear_alpha = 1.0。
+        let opaque_caps = AppearanceCaps::new(Some(22631), false, true);
+        let mut opaque_ledger = WindowAppearance::new();
+        let fallback = opaque_ledger.set_intent(
+            AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent)),
+            opaque_caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(fallback.channel, None);
+        assert_eq!(fallback.clear_alpha, None);
+        assert_eq!(opaque_ledger.applied_clear_alpha(), 1.0);
     }
 }

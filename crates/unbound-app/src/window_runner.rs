@@ -765,6 +765,8 @@ impl<A: Application> WindowedRunner<A> {
         WindowAppearanceHost {
             appearance: &mut self.appearance,
             renderer: &mut self.renderer,
+            surface_alpha: &mut self.surface_alpha,
+            swapchain_dirty: &mut self.swapchain_dirty,
             frame_metrics: self.frame_metrics.as_deref(),
             app_icon: &self.app_icon,
             applied_icon_dark: &mut self.applied_icon_dark,
@@ -2485,6 +2487,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     let _ = self.finish_deferred_reveal(state, window, true);
                     return Flow::Continue;
                 }
+                self.runtime.set_premultiplied_surface(
+                    composite_alpha == CompositeAlphaMode::PreMultiplied,
+                );
                 let (actual_w, actual_h) = swapchain.extent();
                 if crate::multi_window::should_retry_swapchain_after_recreate(
                     (width, height),

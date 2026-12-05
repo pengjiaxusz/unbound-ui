@@ -67,6 +67,8 @@ pub enum BackdropPreference {
     Acrylic,
     /// 跟随系统默认策略（`DWMSBT_AUTO`）。
     System,
+    /// 纯透明无系统材质（按像素 Alpha 合成透视桌面，关闭系统圆角）。
+    Transparent,
     /// 禁用窗口级透明后景，始终使用不透明主题表面底色。
     None,
 }
@@ -80,6 +82,7 @@ impl BackdropPreference {
             Self::Tabbed => Some(WindowBackdropMaterial::Tabbed),
             Self::Acrylic => Some(WindowBackdropMaterial::Acrylic),
             Self::System => Some(WindowBackdropMaterial::System),
+            Self::Transparent => Some(WindowBackdropMaterial::Transparent),
             Self::None => None,
         }
     }
@@ -1633,5 +1636,14 @@ mod tests {
             ThemePreference::Light.resolve(Some(true), ThemeKind::Dark),
             ThemeKind::Light
         );
+    }
+
+    #[test]
+    fn backdrop_preference_maps_transparent_to_platform_material() {
+        assert_eq!(
+            BackdropPreference::Transparent.to_window_backdrop(),
+            Some(WindowBackdropMaterial::Transparent)
+        );
+        assert_eq!(BackdropPreference::None.to_window_backdrop(), None);
     }
 }

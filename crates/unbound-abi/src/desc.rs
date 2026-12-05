@@ -488,6 +488,10 @@ bitflags_like! {
         const FILL_RGBA         = 1 << 15;
         /// `RawNodeDesc::border_color` 携带小端打包的直接 sRGB RGBA8 颜色，而非主题令牌。
         const BORDER_RGBA       = 1 << 16;
+        /// 显式声明该容器允许指针事件穿透（opt-out）：即使具备可见背景表面也不自动注册命中拦截。
+        const POINTER_THROUGH   = 1 << 17;
+        /// 轻量级指针事件冒泡边界：指针与滚轮事件沿逻辑父链上浮到此即截断，无需升级为全屏 Modal。
+        const STOP_POINTER_BUBBLE = 1 << 18;
     }
 }
 
@@ -989,6 +993,22 @@ impl RawNodeDesc {
         self
     }
 
+    /// 显式允许指针事件穿透该容器（opt-out），关闭可见表面容器的默认命中拦截。
+    #[must_use]
+    pub fn pointer_through(mut self) -> Self {
+        self.flags |= NodeFlags::POINTER_THROUGH.bits();
+        self
+    }
+
+    /// 声明轻量级指针事件冒泡边界（用于悬浮 Chrome、工具条、浮岛、卡片等）。
+    ///
+    /// 指针按下/抬起/点击/双击与滚轮事件上浮到此节点即截断，不再向底层祖先冒泡。
+    #[must_use]
+    pub fn stop_pointer_bubble(mut self) -> Self {
+        self.flags |= NodeFlags::STOP_POINTER_BUBBLE.bits();
+        self
+    }
+
     #[must_use]
     pub fn radius(mut self, r: f32) -> Self {
         self.radius = [r; 4];
@@ -1343,5 +1363,22 @@ mod tests {
             ..RawNodeDesc::default()
         };
         assert_eq!(unknown.resolved_cursor_icon(), NodeCursorIcon::Inherit);
+    }
+
+    #[test]
+    fn pointer_through_and_stop_pointer_bubble_builders_set_expected_flags() {
+        let through = RawNodeDesc::container().pointer_through();
+        assert!(through.has(NodeFlags::POINTER_THROUGH));
+        assert!(!through.has(NodeFlags::STOP_POINTER_BUBBLE));
+
+        let barrier = RawNodeDesc::container().stop_pointer_bubble();
+        assert!(barrier.has(NodeFlags::STOP_POINTER_BUBBLE));
+        assert!(!barrier.has(NodeFlags::POINTER_THROUGH));
+
+        let combined = RawNodeDesc::container()
+            .pointer_through()
+            .stop_pointer_bubble();
+        assert!(combined.has(NodeFlags::POINTER_THROUGH));
+        assert!(combined.has(NodeFlags::STOP_POINTER_BUBBLE));
     }
 }

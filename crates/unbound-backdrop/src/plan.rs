@@ -375,6 +375,33 @@ impl Default for BackdropPlan {
 }
 
 impl BackdropPlan {
+    /// 构造纯透明无系统材质的后景计划（`DWMSBT_NONE` + 预乘透明清屏）。
+    ///
+    /// 当表面支持预乘 Alpha 时：`clear_alpha = 0.0`、`composition = PreMultiplied`、
+    /// `root_background_transparent = true` 且不请求任何 DWM 系统材质；
+    /// 若表面不支持预乘 Alpha，则安全回退为不透明（`clear_alpha = 1.0`、`composition = Opaque`）。
+    #[must_use]
+    pub const fn transparent(premultiplied_alpha_supported: bool) -> Self {
+        let (composition, clear_alpha) = if premultiplied_alpha_supported {
+            (BackdropCompositeAlpha::PreMultiplied, 0.0)
+        } else {
+            (BackdropCompositeAlpha::Opaque, 1.0)
+        };
+        Self {
+            material_kind: MaterialKind::None,
+            source: BackdropSource::Native,
+            fallback: None,
+            unavailable: None,
+            composition,
+            clear_alpha,
+            root_background_transparent: premultiplied_alpha_supported,
+            material: DwmMaterial::None,
+            accent_tint: None,
+            texture: None,
+            uv: UvRect::FULL,
+        }
+    }
+
     /// 由输入推导完整计划。
     ///
     /// 先用组合解析接缝算出实际生效的组合，再把结论展开成计划：
@@ -1074,5 +1101,22 @@ mod tests {
             sample_uv(Some(PixelRect::new(-500, -400, 4000, 3000)), Some(SCREEN)),
             UvRect::FULL
         );
+    }
+
+    #[test]
+    fn transparent_plan_uses_premultiplied_zero_clear_alpha_and_no_dwm_material() {
+        let supported = BackdropPlan::transparent(true);
+        assert_eq!(supported.composition, BackdropCompositeAlpha::PreMultiplied);
+        assert_eq!(supported.clear_alpha, 0.0);
+        assert!(supported.root_background_transparent);
+        assert_eq!(supported.material, DwmMaterial::None);
+        assert_eq!(supported.accent_tint, None);
+        assert!(supported.texture.is_none());
+
+        let unsupported = BackdropPlan::transparent(false);
+        assert_eq!(unsupported.composition, BackdropCompositeAlpha::Opaque);
+        assert_eq!(unsupported.clear_alpha, 1.0);
+        assert!(!unsupported.root_background_transparent);
+        assert_eq!(unsupported.material, DwmMaterial::None);
     }
 }
