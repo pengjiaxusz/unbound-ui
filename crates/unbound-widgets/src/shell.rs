@@ -548,9 +548,51 @@ pub fn emit_duotone_preset_primitives(
                 z_accent,
             ));
         }
-        DuotonePreset::FolderSync => {
+        DuotonePreset::PreviewPane => {
+            // 主窗口圆角外框 + 右侧预览分栏强调色
             primitives.push(outlined(
-                Rect::new(c.x - 6.2 * s, c.y - 4.2 * s, 12.4 * s, 9.2 * s),
+                Rect::new(c.x - 6.2 * s, c.y - 5.2 * s, 12.4 * s, 10.4 * s),
+                2.0 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x + 1.4 * s, c.y - 3.6 * s, 3.2 * s, 7.2 * s),
+                0.9 * s,
+                accent,
+                z_accent,
+            ));
+        }
+        DuotonePreset::DetailsPane => {
+            // 主窗口外框 + 右侧三条属性详情强调色横线
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2 * s, c.y - 5.2 * s, 12.4 * s, 10.4 * s),
+                2.0 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            for dy in [-2.0_f32, 0.0, 2.0] {
+                curve_stroke(
+                    [c.x + 1.0 * s, c.y + dy * s],
+                    [c.x + 4.4 * s, c.y + dy * s],
+                    stroke,
+                    accent,
+                    z_accent,
+                    primitives,
+                    payloads,
+                );
+            }
+        }
+        DuotonePreset::FolderAccent => {
+            // 文件夹主轮廓 + 顶部标签强调色
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2 * s, c.y - 4.0 * s, 12.4 * s, 9.0 * s),
                 1.6 * s,
                 Token::NONE,
                 color,
@@ -561,70 +603,6 @@ pub fn emit_duotone_preset_primitives(
             primitives.push(surface(
                 Rect::new(c.x - 6.2 * s, c.y - 5.6 * s, 5.2 * s, 2.0 * s),
                 0.8 * s,
-                color,
-                z,
-            ));
-            primitives.push(outlined(
-                Rect::new(c.x - 2.4 * s, c.y - 1.8 * s, 4.8 * s, 4.8 * s),
-                2.4 * s,
-                Token::NONE,
-                accent,
-                stroke,
-                0.0,
-                z_accent,
-            ));
-        }
-        DuotonePreset::ShieldAccent => {
-            primitives.push(outlined(
-                Rect::new(c.x - 5.2 * s, c.y - 6.0 * s, 10.4 * s, 12.0 * s),
-                3.2 * s,
-                Token::NONE,
-                color,
-                stroke,
-                0.0,
-                z,
-            ));
-            curve_stroke(
-                [c.x - 2.4 * s, c.y + 0.2 * s],
-                [c.x - 0.5 * s, c.y + 2.2 * s],
-                stroke * 1.1,
-                accent,
-                z_accent,
-                primitives,
-                payloads,
-            );
-            curve_stroke(
-                [c.x - 0.5 * s, c.y + 2.2 * s],
-                [c.x + 2.8 * s, c.y - 1.8 * s],
-                stroke * 1.1,
-                accent,
-                z_accent,
-                primitives,
-                payloads,
-            );
-        }
-        DuotonePreset::SparklesAccent => {
-            curve_stroke(
-                [c.x - 4.5 * s, c.y],
-                [c.x + 4.5 * s, c.y],
-                stroke,
-                color,
-                z,
-                primitives,
-                payloads,
-            );
-            curve_stroke(
-                [c.x, c.y - 4.5 * s],
-                [c.x, c.y + 4.5 * s],
-                stroke,
-                color,
-                z,
-                primitives,
-                payloads,
-            );
-            primitives.push(surface(
-                Rect::new(c.x + 2.2 * s, c.y - 5.2 * s, 2.8 * s, 2.8 * s),
-                1.4 * s,
                 accent,
                 z_accent,
             ));

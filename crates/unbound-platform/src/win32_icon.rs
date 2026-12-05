@@ -301,17 +301,22 @@ mod win32_impl {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use unbound_icons::StockIconId;
+    use super::{extract_system_icon_rgba, system_icons_available};
+    use unbound_icons::{StockIconId, SystemIconKind};
 
     #[test]
-    fn non_windows_returns_none_gracefully() {
+    fn system_icon_availability_matches_platform() {
         #[cfg(not(windows))]
         {
             assert!(!system_icons_available());
             assert!(
                 extract_system_icon_rgba(&SystemIconKind::Stock(StockIconId::Folder), 20).is_none()
             );
+        }
+        #[cfg(windows)]
+        {
+            assert!(system_icons_available());
+            let _ = extract_system_icon_rgba(&SystemIconKind::Stock(StockIconId::Folder), 20);
         }
     }
 }
