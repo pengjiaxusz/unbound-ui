@@ -13718,7 +13718,23 @@ impl<A: Application> AppRuntime<A> {
                 .active()
                 .map(|a| a.key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
             path.into_iter()
-                .filter(|node| Some(*node) != scrim_key)
+                .filter(|node| {
+                    if Some(*node) == scrim_key {
+                        return false;
+                    }
+                    // 仅保留显式可交互或已挂载内置控件的节点；非交互的纯表面屏障容器在遮蔽态覆盖层内直接吞掉滚轮，
+                    // 避免向应用层冒泡伪造的 `Wheel` 事件。
+                    self.is_mounted_widget(*node)
+                        || self
+                            .node_keys
+                            .get(node)
+                            .and_then(|id| self.world.get(*id))
+                            .is_some_and(|w| {
+                                w.desc.has(NodeFlags::INTERACTIVE)
+                                    || cursor_kind_from_node_icon(w.desc.resolved_cursor_icon())
+                                        .is_some()
+                            })
+                })
                 .collect()
         } else {
             path
