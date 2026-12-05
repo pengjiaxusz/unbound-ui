@@ -1750,6 +1750,38 @@ impl ExampleDef {
                 "几何形状语言 (Shape Language)",
                 "圆角表面、圆环与丝带共用同一套图元，构成整套图标与首屏装饰的几何词汇表。",
             ),
+            DemoKind::Icons { section: 0 } => (
+                "1. 内置语义矢量图标 (FluentIcon)",
+                "137 个 MIT 许可的 Fluent 矢量图标，支持 Regular/Filled 变体与物理像素精准光栅化。",
+            ),
+            DemoKind::Icons { section: 1 } => (
+                "2. SVG 图标：单色 / 多色 / 语义令牌",
+                "支持单色着色、全彩保留与语义令牌动态重着色，自动适应亮暗主题切换。",
+            ),
+            DemoKind::Icons { section: 2 } => (
+                "3. 矢量路径图标 (PathIcon)",
+                "直接使用 SVG path d 字符串或几何曲线绘制自定义矢量图标，任意 DPI 清晰锐利。",
+            ),
+            DemoKind::Icons { section: 3 } => (
+                "4. 字体与符号图标 (FontIcon / SymbolIcon)",
+                "支持 Windows 运行时 Segoe Fluent Icons 字体字形及跨平台确定性矢量回退。",
+            ),
+            DemoKind::Icons { section: 4 } => (
+                "5. 位图与图像图标 (BitmapIcon / ImageIcon)",
+                "支持单色掩码着色位图与全彩 RGBA 图像，适配物理像素比例无损缩放。",
+            ),
+            DemoKind::Icons { section: 5 } => (
+                "6. 双色分层图标 (DuotonePreset)",
+                "Win11 文件资源管理器风格双色图标：主轮廓与强调色双层独立着色，零版权风险。",
+            ),
+            DemoKind::Icons { section: 6 } => (
+                "7. 平台运行时系统图标 (SystemIcon)",
+                "Windows 运行时调用 SHGetStockIconInfo/SHGetFileInfoW 提取原生图标，非 Windows 自动矢量回退。",
+            ),
+            DemoKind::Icons { .. } => (
+                "8. 动态与状态图标 (AnimatedIcon / Refresh)",
+                "展示状态驱动动画图标与修复后的清晰 Refresh 刷新图标，彻底消除糊状重叠。",
+            ),
             DemoKind::Buttons { icons: false } => (
                 "按钮变体 (Button Variants)",
                 "主按钮、次按钮、轻量按钮与图标按钮共享统一命中标识，点击按钮可验证完整事件闭环。",
@@ -2038,7 +2070,7 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::BidiSandbox => fonts::bidi_sandbox(ctx),
         DemoKind::Elevation { clipping } => design::elevation(ctx, clipping),
         DemoKind::Vector { shapes } => design::vector(ctx, shapes),
-        DemoKind::Icons { section } => icons::draw_icons(ctx, section),
+        DemoKind::Icons { section } => icons::draw_icons(ctx, section as u8),
         DemoKind::Buttons { icons } => input::buttons(ctx, icons),
         DemoKind::Selection { segmented } => input::selection(ctx, segmented),
         DemoKind::Sliders { progress } => input::sliders(ctx, progress),

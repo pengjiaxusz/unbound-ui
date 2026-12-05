@@ -1320,7 +1320,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 } else {
                     Token::TEXT_SECONDARY
                 },
-                desc.z + 2,
+                (desc.z as u16) + 2,
                 &mut out.primitives,
                 &mut out.payloads,
             );

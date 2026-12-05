@@ -191,7 +191,7 @@ impl<'a> UiCanvas<'a> {
         let scale = self.scale;
         let text = &mut *self.text;
         let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
-            unbound_platform::extract_system_icon_rgba(kind, phys)
+            unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
         };
         if let Some(atlas) = self.icon_atlas.as_deref_mut() {
             emit_icon_source_with_shaper(
