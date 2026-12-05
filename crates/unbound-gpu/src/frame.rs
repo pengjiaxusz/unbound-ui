@@ -18,27 +18,34 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use ash::vk;
 
+use crate::backdrop_blur::{
+    BackdropBlurPipeline, backdrop_overlay_split_tiers, capped_blur_output_extent,
+};
 use crate::bc7_atlas::Bc7AtlasManager;
 use crate::custom_pass::{
-    CustomViewportPass, ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext,
-    ViewportReadback, ViewportRenderPassDesc, clamp_render_scale,
+    CustomViewportPass, ViewportId, ViewportReadback, ViewportRenderPassDesc,
 };
 use crate::data::{
-    BackdropCompositePush, BlurPush, FramePushConstants, GpuClipNode, GpuPayload,
-    GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, PassLayer, PushConstants,
+    FramePushConstants, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch,
+    GpuTransform, PassLayer, PushConstants,
 };
+use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
+use crate::external_texture::ExternalTextureManager;
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
 use crate::pool::{PersistentPool, PoolHandle};
 use crate::ring::TransientRing;
 use crate::tile_atlas::{TileAtlasConfig, TileAtlasLayout, TileAtlasManager};
+use crate::viewport_3d::Viewport3DManager;
+
+pub use crate::backdrop_blur::{BackdropRequest, MAX_BACKDROP_TIERS};
+pub use crate::external_texture::ManagedExternalTextureDesc;
 
 /// 完整 64 位键所需的基数位趟数（每趟 8 位）。
 const RADIX_PASSES: u32 = 8;
@@ -81,8 +88,6 @@ fn compute_grown_ring_total_bytes(
 }
 
 const STAGE_MARKS: u32 = 6;
-/// 3D 视口离屏颜色附件格式（与托管外部纹理及 `uber.frag` 的 `srgb_to_linear` 路径保持一致）。
-const VIEWPORT_COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
 /// 离屏渲染目标（颜色 + 深度）。
 #[derive(Debug)]
@@ -139,127 +144,6 @@ impl Camera {
             dpi_scale,
         }
     }
-}
-
-/// UI 请求的毛玻璃背景虚化区域。
-///
-/// 矩形使用渲染目标的**物理像素**坐标。GPU 先绘制 `z < split_z` 的底层主场景，
-/// 再使用 Dual-Kawase 滤镜模糊该矩形后方区域并按 `corner_radii` 圆角遮罩合成回目标，
-/// 最后绘制 `z >= split_z` 的浮层自身半透明表面与内容。
-/// 单帧多段后景切分的安全上限（超出时将更高 `split_z` 请求合并到末段）。
-pub const MAX_BACKDROP_TIERS: usize = 4;
-
-/// 应用内亚克力单轮 Dual-Kawase 金字塔的最大降采样级数（最高 1/32，覆盖 4K 高 DPI）。
-pub(crate) const MAX_BACKDROP_BLUR_LEVELS: usize = 5;
-
-/// 按目标物理高斯标准差 `radius` 与渲染目标尺寸，解析推导无混叠单轮 Dual-Kawase
-/// 金字塔级数与每级纹素偏移倍率（`0.5..=1.75`）。
-///
-/// 经典 SIGGRAPH 2015 Dual-Kawase（5-tap 降采 + 12 权重 8-tap 升采）在第 `k` 级
-/// 产生的单轴方差近似为 `(1.8333 * offset^2 + 0.75) * 4^k`，总方差为等比求和
-/// `(1.8333 * offset^2 + 0.75) * (4^levels - 1) / 3`。将每级偏移严格收敛在
-/// `[0.5, 1.75]` 纹素内可消除跨纹素欠采样与重影，避免多轮盲跑导致模糊过度扩散。
-#[must_use]
-pub(crate) fn backdrop_blur_plan(radius: f32, width: u32, height: u32) -> (usize, f32) {
-    // 兼容历史测试/调用传入 `radius <= 0.0` 时的保守默认模糊强度。
-    let sigma = if radius.is_finite() && radius > 0.0 {
-        radius.clamp(1.0, 96.0)
-    } else {
-        6.0
-    };
-    let mut max_levels = 1usize;
-    for lvl in 2..=MAX_BACKDROP_BLUR_LEVELS {
-        if (width >> lvl) >= 2 && (height >> lvl) >= 2 {
-            max_levels = lvl;
-        } else {
-            break;
-        }
-    }
-    // 优先选择在 `offset <= 1.5` 无混叠上限内即可覆盖目标 `sigma` 的最小金字塔级数。
-    const MAX_UNIT_VAR: f32 = 1.833_333_4 * 1.5 * 1.5 + 0.75;
-    let target_var = sigma * sigma;
-    let mut levels = max_levels;
-    for lvl in 1..=max_levels {
-        let geom = ((1u32 << (2 * lvl)) - 1) as f32 / 3.0;
-        if MAX_UNIT_VAR * geom >= target_var {
-            levels = lvl;
-            break;
-        }
-    }
-    let geom = ((1u32 << (2 * levels)) - 1) as f32 / 3.0;
-    let unit_var = target_var / geom;
-    let offset = ((unit_var - 0.75).max(0.0) / 1.833_333_4)
-        .sqrt()
-        .clamp(0.5, 1.75);
-    (levels, offset)
-}
-
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct BackdropRequest {
-    /// 物理像素坐标 `(x, y, width, height)`。
-    pub rect: [f32; 4],
-    /// Dual-Kawase 模糊半径（物理像素）。
-    pub radius: f32,
-    /// 四角独立圆角半径 `(左上, 右上, 右下, 左下)`（物理像素）。
-    pub corner_radii: [f32; 4],
-    /// 所属图元所在的图层，保留供分层渲染器在对应图层下方精确合成。
-    pub layer_key_prefix: u64,
-    /// 底层场景与浮层的 Z 切分阈值：非零时渲染器先画 `z < split_z`，
-    /// 再执行毛玻璃模糊与合成，最后以 `LOAD` 模式叠加 `z >= split_z` 的浮层图元。
-    pub split_z: u16,
-    /// 亚克力色调叠层（归一化 sRGB `rgb` 与 `tint_opacity`）；全零时仅输出纯模糊。
-    pub tint_color: [f32; 4],
-    /// 明度混合强度 `[0.0, 1.0]`（Fluent 2 / WinUI 3 Luminosity Blend）。
-    pub luminosity_opacity: f32,
-    /// 屏幕空间程序化微噪点强度（典型值 `0.015..=0.025`）。
-    pub noise_opacity: f32,
-    /// 背景色彩饱和度增强系数（`<= 0.0` 视为 `1.0` 不变）。
-    pub saturation: f32,
-}
-
-impl Default for BackdropRequest {
-    fn default() -> Self {
-        Self {
-            rect: [0.0; 4],
-            radius: 0.0,
-            corner_radii: [0.0; 4],
-            layer_key_prefix: (PassLayer::Overlay as u64) << 56,
-            split_z: 0,
-            tint_color: [0.0; 4],
-            luminosity_opacity: 0.0,
-            noise_opacity: 0.0,
-            saturation: 0.0,
-        }
-    }
-}
-
-/// 收集本帧所有正 `split_z` 并去重升序排列，最多返回 [`MAX_BACKDROP_TIERS`] 个分段。
-#[must_use]
-pub(crate) fn backdrop_overlay_split_tiers(
-    backdrops: &[BackdropRequest],
-) -> ([u16; MAX_BACKDROP_TIERS], usize) {
-    let mut tiers = [0u16; MAX_BACKDROP_TIERS];
-    let mut count = 0usize;
-    let mut all_pos: Vec<u16> = backdrops
-        .iter()
-        .map(|b| b.split_z)
-        .filter(|&z| z > 0)
-        .collect();
-    all_pos.sort_unstable();
-    all_pos.dedup();
-    for z in all_pos.into_iter().take(MAX_BACKDROP_TIERS) {
-        tiers[count] = z;
-        count += 1;
-    }
-    (tiers, count)
-}
-
-/// 计算本帧毛玻璃背板请求的浮层 Z 切分阈值（取全部正 `split_z` 的最小值）。
-#[must_use]
-#[allow(dead_code)]
-pub(crate) fn backdrop_overlay_split_z(backdrops: &[BackdropRequest]) -> Option<u16> {
-    let (tiers, count) = backdrop_overlay_split_tiers(backdrops);
-    (count > 0).then_some(tiers[0])
 }
 
 /// 向上对齐至 `align` 的整数倍（用于满足存储缓冲与非一致显存刷写对齐要求）。
@@ -513,666 +397,6 @@ pub struct GpuMemoryWatermark {
     pub tlsf_fragmentation: f32,
 }
 
-/// 离屏池单个槽位持有的驱动图像资源。
-struct BlurTexture {
-    desc: unbound_graph::TextureDesc,
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-    view: vk::ImageView,
-}
-
-/// 背景模糊暂存目标及其校验渲染图。
-///
-/// [pool](unbound_graph::OffscreenPool) 负责槽位簿记；本结构体拥有 Vulkan 图像。
-/// 槽位跨帧保留图像，因此稳态下零资源创建、零描述符写入。
-/// 零拷贝纹理模糊输出的最大长边分辨率（像素），避免高分辨率源图分配全尺寸模糊纹理。
-const MAX_BLUR_OUTPUT_EXTENT: u32 = 512;
-
-/// 按长边 `<= MAX_BLUR_OUTPUT_EXTENT` 保持宽高比计算模糊输出尺寸。
-fn capped_blur_output_extent(width: u32, height: u32) -> (u32, u32) {
-    let w = width.max(1);
-    let h = height.max(1);
-    let long_edge = w.max(h);
-    if long_edge <= MAX_BLUR_OUTPUT_EXTENT {
-        return (w, h);
-    }
-    let scale = MAX_BLUR_OUTPUT_EXTENT as f32 / long_edge as f32;
-    let out_w = ((w as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
-    let out_h = ((h as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
-    (out_w, out_h)
-}
-
-/// 待在当前帧命令缓冲区中录制的零拷贝纹理模糊任务。
-#[derive(Clone, Debug)]
-struct PendingTextureBlur {
-    source_slot: u32,
-    dst_slot: u32,
-    plan: crate::texture_blur::TextureBlurPlan,
-    dst_newly_created: bool,
-}
-
-struct BackdropScratch {
-    format: vk::Format,
-    width: u32,
-    height: u32,
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-    view: vk::ImageView,
-    layout: vk::ImageLayout,
-}
-
-impl BackdropScratch {
-    fn new(gpu: &Gpu, format: vk::Format, width: u32, height: u32) -> Result<Self, GpuError> {
-        let w = width.max(1);
-        let h = height.max(1);
-        // SAFETY: 仅创建带 SAMPLED 与 TRANSFER_SRC 用途的离屏颜色缓冲，供外接交换链含背板模糊时使用。
-        let (image, memory, view) = unsafe {
-            RenderTarget::create_image(
-                gpu,
-                w,
-                h,
-                format,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT
-                    | vk::ImageUsageFlags::SAMPLED
-                    | vk::ImageUsageFlags::TRANSFER_SRC,
-                false,
-            )?
-        };
-        Ok(Self {
-            format,
-            width: w,
-            height: h,
-            image,
-            memory,
-            view,
-            layout: vk::ImageLayout::UNDEFINED,
-        })
-    }
-
-    /// # Safety
-    /// 必须确保图像不再被任何在飞命令缓冲区引用。
-    unsafe fn destroy(self, gpu: &Gpu) {
-        gpu.device.destroy_image_view(self.view, None);
-        gpu.device.destroy_image(self.image, None);
-        gpu.device.free_memory(self.memory, None);
-    }
-}
-
-struct BlurTargets {
-    pool: unbound_graph::OffscreenPool,
-    textures: Vec<Option<BlurTexture>>,
-    /// 因规格变化被替换下来的旧模糊图像，延迟至对应帧围栏退役后再销毁。
-    deferred_destroys: DeferredDestroyQueue<BlurTexture>,
-    /// 本帧内已获取但暂缓归还的模糊池槽位，防止同帧后续模糊 Pass 复用并覆盖仍在录制中的图像。
-    pending_releases: Vec<unbound_graph::PooledTexture>,
-    /// 按在飞帧槽位隔离的模糊描述符集缓存记录。
-    bindings: Vec<Vec<Option<(vk::ImageView, vk::ImageLayout, vk::ImageView)>>>,
-    /// 当前帧录制期间单调递增的模糊描述符集游标。
-    set_cursor: usize,
-    /// 描述 拷贝 → 模糊 → 合成 流程的已编译渲染图。
-    graph: unbound_graph::CompiledGraph,
-}
-
-impl BlurTargets {
-    fn new() -> Self {
-        Self {
-            pool: unbound_graph::OffscreenPool::new(),
-            textures: Vec::new(),
-            deferred_destroys: DeferredDestroyQueue::new(),
-            pending_releases: Vec::new(),
-            bindings: Vec::new(),
-            set_cursor: 0,
-            graph: Self::compile_graph(),
-        }
-    }
-
-    fn reap_retired(&mut self, gpu: &Gpu, completed_frame: u64) {
-        self.deferred_destroys
-            .drain_ready_with(completed_frame, |old| unsafe {
-                gpu.device.destroy_image_view(old.view, None);
-                gpu.device.destroy_image(old.image, None);
-                gpu.device.free_memory(old.memory, None);
-            });
-    }
-
-    /// 声明背景虚化处理链并由渲染图校验合法性。
-    ///
-    /// 渲染图仅在初始化时编译一次。
-    fn compile_graph() -> unbound_graph::CompiledGraph {
-        use unbound_graph::{PassKind, RenderGraph, TextureRole};
-        use unbound_graph::{TextureDesc, TextureFormat};
-
-        let mut graph = RenderGraph::new();
-        let desc = TextureDesc::new(1, 1, TextureFormat::Rgba8);
-        let scene = graph.add_texture(
-            desc,
-            TextureRole::External, // 场景颜色附件
-        );
-        let half = graph.add_texture(desc, TextureRole::Transient);
-        let full = graph.add_texture(desc, TextureRole::Transient);
-        graph.add_pass(
-            "blur-down",
-            PassKind::Blur { radius: 20 },
-            &[scene],
-            &[half],
-        );
-        graph.add_pass("blur-up", PassKind::Blur { radius: 20 }, &[half], &[full]);
-        graph.add_pass(
-            "backdrop-composite",
-            PassKind::Composite,
-            &[full, scene],
-            &[scene],
-        );
-        graph.compile().unwrap_or(unbound_graph::CompiledGraph {
-            passes: Vec::new(),
-            lifetimes: Vec::new(),
-        })
-    }
-
-    /// 确保 `slot` 持有匹配 `desc` 的图像并返回其视图。
-    ///
-    /// 第二个返回值若为 `true`，表示图像刚被（重）创建，尚需执行 `UNDEFINED → GENERAL` 布局转换。
-    fn ensure(
-        &mut self,
-        gpu: &Gpu,
-        slot: u32,
-        desc: unbound_graph::TextureDesc,
-        current_frame: u64,
-        frames_in_flight: u32,
-    ) -> Result<(vk::ImageView, vk::Image, bool), GpuError> {
-        let index = slot as usize;
-        if self.textures.len() <= index {
-            self.textures.resize_with(index + 1, || None);
-        }
-        if let Some(texture) = &self.textures[index] {
-            if texture.desc == desc {
-                return Ok((texture.view, texture.image, false));
-            }
-        }
-        if let Some(old) = self.textures[index].take() {
-            // 严禁在命令缓冲区录制期或上一帧仍在飞期间立即销毁旧图像；统一延后至围栏退役后回收。
-            self.deferred_destroys
-                .defer(current_frame, frames_in_flight, old);
-        }
-        let vk_format = match desc.format {
-            unbound_graph::TextureFormat::Rgba8 => vk::Format::R8G8B8A8_UNORM,
-            unbound_graph::TextureFormat::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
-            unbound_graph::TextureFormat::R8 => vk::Format::R8_UNORM,
-        };
-        // SAFETY: 仅创建资源；所有权存入对应槽位。
-        let (image, memory, view) = unsafe {
-            RenderTarget::create_image(
-                gpu,
-                desc.width,
-                desc.height,
-                vk_format,
-                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
-                false,
-            )?
-        };
-        self.textures[index] = Some(BlurTexture {
-            desc,
-            image,
-            memory,
-            view,
-        });
-        Ok((view, image, true))
-    }
-
-    /// # Safety
-    /// 设备必须处于空闲状态。
-    unsafe fn destroy(&mut self, gpu: &Gpu) {
-        self.deferred_destroys.drain_all_with(|texture| {
-            gpu.device.destroy_image_view(texture.view, None);
-            gpu.device.destroy_image(texture.image, None);
-            gpu.device.free_memory(texture.memory, None);
-        });
-        for texture in self.textures.drain(..).flatten() {
-            gpu.device.destroy_image_view(texture.view, None);
-            gpu.device.destroy_image(texture.image, None);
-            gpu.device.free_memory(texture.memory, None);
-        }
-    }
-}
-
-/// 背景模糊金字塔的 256px 桶对齐步长（与 `ensure_depth_size` 对齐策略一致）。
-const BLUR_BUCKET_PX: u32 = 256;
-
-/// 将背景模糊逻辑维度向上对齐到 256px 桶尺寸，消除窗口拖拽缩放时的逐像素纹理重建。
-#[inline]
-const fn blur_bucket_dim(dim: u32) -> u32 {
-    let clamped = if dim == 0 { 1 } else { dim };
-    clamped.div_ceil(BLUR_BUCKET_PX) * BLUR_BUCKET_PX
-}
-
-/// 计算桶对齐纹理中有效逻辑子区域的归一化 UV 矩形 `[0, 0, logical_w / alloc_w, logical_h / alloc_h]`。
-#[inline]
-fn blur_uv_rect(logical: (u32, u32), alloc: (u32, u32)) -> [f32; 4] {
-    let w = (logical.0 as f32 / alloc.0.max(1) as f32).clamp(0.0, 1.0);
-    let h = (logical.1 as f32 / alloc.1.max(1) as f32).clamp(0.0, 1.0);
-    [0.0, 0.0, w, h]
-}
-
-/// 渲染器托管的外部 RGBA8 纹理描述。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ManagedExternalTextureDesc {
-    /// 纹理宽度（像素，必须大于 0）。
-    pub width: u32,
-    /// 纹理高度（像素，必须大于 0）。
-    pub height: u32,
-    /// 标记源像素语义是否为 sRGB（底层统一按 `R8G8B8A8_UNORM` 创建，由片元着色器统一执行单次 `srgb_to_linear` 解码）。
-    pub srgb: bool,
-    /// 纹理采样过滤模式（默认线性过滤）。
-    pub filter: crate::pipeline::ExternalTextureFilter,
-    /// 纹理 UV 寻址模式（默认边缘钳制，可切换为 `Repeat` 零缝隙平铺）。
-    pub address_mode: crate::pipeline::TextureAddressMode,
-}
-
-impl ManagedExternalTextureDesc {
-    /// 构造外部 RGBA8 纹理描述（默认线性过滤 + 边缘钳制）。
-    #[must_use]
-    pub const fn new(width: u32, height: u32, srgb: bool) -> Self {
-        Self {
-            width,
-            height,
-            srgb,
-            filter: crate::pipeline::ExternalTextureFilter::Linear,
-            address_mode: crate::pipeline::TextureAddressMode::ClampToEdge,
-        }
-    }
-
-    /// 设置外部纹理采样过滤模式。
-    #[must_use]
-    pub const fn with_filter(mut self, filter: crate::pipeline::ExternalTextureFilter) -> Self {
-        self.filter = filter;
-        self
-    }
-
-    /// 设置外部纹理 UV 寻址模式。
-    #[must_use]
-    pub const fn with_address_mode(
-        mut self,
-        address_mode: crate::pipeline::TextureAddressMode,
-    ) -> Self {
-        self.address_mode = address_mode;
-        self
-    }
-
-    /// 计算该描述对应的 RGBA8 像素字节长度，并校验尺寸合法性与乘法不溢出。
-    ///
-    /// # Errors
-    /// 当宽高任意一维为 0 或字节总数溢出时返回 [`GpuError::InvalidArgument`]。
-    pub fn expected_byte_len(self) -> Result<usize, GpuError> {
-        if self.width == 0 || self.height == 0 {
-            return Err(GpuError::InvalidArgument(format!(
-                "managed external texture dimensions must be non-zero, got {}x{}",
-                self.width, self.height
-            )));
-        }
-        let bytes = u64::from(self.width)
-            .checked_mul(u64::from(self.height))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .and_then(|total| usize::try_from(total).ok())
-            .ok_or_else(|| {
-                GpuError::InvalidArgument(format!(
-                    "managed external texture byte size overflows usize for {}x{}",
-                    self.width, self.height
-                ))
-            })?;
-        Ok(bytes)
-    }
-
-    /// 校验 RGBA8 像素切片长度与纹理描述是否严格匹配。
-    ///
-    /// # Errors
-    /// 当尺寸非法或 `rgba.len()` 不等于 `width * height * 4` 时返回 [`GpuError::InvalidArgument`]。
-    pub fn validate_rgba(self, rgba: &[u8]) -> Result<usize, GpuError> {
-        let expected = self.expected_byte_len()?;
-        if rgba.len() != expected {
-            return Err(GpuError::InvalidArgument(format!(
-                "managed external texture expects {expected} RGBA8 bytes for {}x{}, got {}",
-                self.width,
-                self.height,
-                rgba.len()
-            )));
-        }
-        Ok(expected)
-    }
-
-    /// 返回该纹理对应的 Vulkan 像素格式。
-    ///
-    /// 外部 RGBA8 纹理统一采用 `R8G8B8A8_UNORM`（与内部 RGBA 图集页保持一致），
-    /// 由 `uber.frag` 的 `PRIM_IMAGE` 分支统一执行单次 `srgb_to_linear` 解码，
-    /// 避免硬件 sRGB 采样与着色器重复解码叠加造成双重压暗。
-    #[must_use]
-    pub const fn vk_format(self) -> vk::Format {
-        let _ = self.srgb;
-        vk::Format::R8G8B8A8_UNORM
-    }
-}
-
-/// 渲染器托管的单个外部 RGBA8 纹理及其底层 Vulkan 资源。
-#[derive(Debug)]
-struct ManagedExternalTexture {
-    desc: ManagedExternalTextureDesc,
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-    view: vk::ImageView,
-    storage_capable: bool,
-}
-
-impl ManagedExternalTexture {
-    /// 释放纹理视图、图像与绑定的显存。
-    ///
-    /// # Safety
-    /// 调用方须确保已无在飞命令缓冲区引用该纹理。
-    unsafe fn destroy(self, gpu: &Gpu) {
-        gpu.device.destroy_image_view(self.view, None);
-        gpu.device.destroy_image(self.image, None);
-        gpu.device.free_memory(self.memory, None);
-    }
-}
-
-/// 按物理设备帧缓冲采样能力解析实际生效的 3D 视口 MSAA 级别（不支持 4x 时安全回退至 1x）。
-fn resolve_viewport_msaa(gpu: &Gpu, requested: ViewportMsaa) -> ViewportMsaa {
-    match requested {
-        ViewportMsaa::X1 => ViewportMsaa::X1,
-        ViewportMsaa::X4 => {
-            let limits = gpu.properties.limits;
-            let supported =
-                limits.framebuffer_color_sample_counts & limits.framebuffer_depth_sample_counts;
-            if supported.contains(vk::SampleCountFlags::TYPE_4) {
-                ViewportMsaa::X4
-            } else {
-                ViewportMsaa::X1
-            }
-        }
-    }
-}
-
-/// 创建单个 3D 视口离屏图像、设备本地显存与 2D 图像视图（中途失败自动回滚）。
-#[allow(clippy::too_many_arguments)]
-unsafe fn create_viewport_image(
-    gpu: &Gpu,
-    width: u32,
-    height: u32,
-    format: vk::Format,
-    samples: vk::SampleCountFlags,
-    usage: vk::ImageUsageFlags,
-    is_depth: bool,
-) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView), GpuError> {
-    let device = &gpu.device;
-    let image = device
-        .create_image(
-            &vk::ImageCreateInfo::default()
-                .image_type(vk::ImageType::TYPE_2D)
-                .format(format)
-                .extent(vk::Extent3D {
-                    width: width.max(1),
-                    height: height.max(1),
-                    depth: 1,
-                })
-                .mip_levels(1)
-                .array_layers(1)
-                .samples(samples)
-                .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(usage)
-                .initial_layout(vk::ImageLayout::UNDEFINED),
-            None,
-        )
-        .map_err(GpuError::from)?;
-    let requirements = device.get_image_memory_requirements(image);
-    let type_index = match gpu
-        .memory_type_index_for_bits(requirements.memory_type_bits, MemoryKind::DeviceLocal)
-    {
-        Some(index) => index,
-        None => {
-            device.destroy_image(image, None);
-            return Err(GpuError::Allocation(
-                "no device-local memory for viewport attachment".into(),
-            ));
-        }
-    };
-    let memory = match device.allocate_memory(
-        &vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(type_index),
-        None,
-    ) {
-        Ok(memory) => memory,
-        Err(err) => {
-            device.destroy_image(image, None);
-            return Err(GpuError::from(err));
-        }
-    };
-    if let Err(err) = device.bind_image_memory(image, memory, 0) {
-        device.destroy_image(image, None);
-        device.free_memory(memory, None);
-        return Err(GpuError::from(err));
-    }
-    let aspect = if is_depth {
-        vk::ImageAspectFlags::DEPTH
-    } else {
-        vk::ImageAspectFlags::COLOR
-    };
-    let view = match device.create_image_view(
-        &vk::ImageViewCreateInfo::default()
-            .image(image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(format)
-            .subresource_range(
-                vk::ImageSubresourceRange::default()
-                    .aspect_mask(aspect)
-                    .level_count(1)
-                    .layer_count(1),
-            ),
-        None,
-    ) {
-        Ok(view) => view,
-        Err(err) => {
-            device.destroy_image(image, None);
-            device.free_memory(memory, None);
-            return Err(GpuError::from(err));
-        }
-    };
-    Ok((image, memory, view))
-}
-
-/// 单个离屏 3D 视口持有的颜色、可选 4x MSAA 与深度附件集合。
-#[derive(Debug)]
-struct ViewportAttachments {
-    width: u32,
-    height: u32,
-    sample_count: ViewportMsaa,
-    depth_mode: ViewportDepthMode,
-    /// 1x 解析后颜色图像（供 UI Bindless 采样与 CPU 回读）。
-    resolve_image: vk::Image,
-    resolve_memory: vk::DeviceMemory,
-    resolve_view: vk::ImageView,
-    resolve_layout: vk::ImageLayout,
-    /// 可选 4x MSAA 颜色附件（仅 `ViewportMsaa::X4` 时分配）。
-    msaa_color: Option<(vk::Image, vk::DeviceMemory, vk::ImageView)>,
-    /// 深度附件（采样数与 `sample_count` 一致）。
-    depth_image: vk::Image,
-    depth_memory: vk::DeviceMemory,
-    depth_view: vk::ImageView,
-}
-
-impl ViewportAttachments {
-    /// 分配指定尺寸、采样数与深度模式的离屏 3D 视口附件集合。
-    fn new(
-        gpu: &Gpu,
-        width: u32,
-        height: u32,
-        sample_count: ViewportMsaa,
-        depth_mode: ViewportDepthMode,
-    ) -> Result<Self, GpuError> {
-        // SAFETY: 顺序创建各附件图像；任意步骤失败立即销毁已创建资源防止泄漏。
-        unsafe {
-            let (resolve_image, resolve_memory, resolve_view) = create_viewport_image(
-                gpu,
-                width,
-                height,
-                VIEWPORT_COLOR_FORMAT,
-                vk::SampleCountFlags::TYPE_1,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT
-                    | vk::ImageUsageFlags::SAMPLED
-                    | vk::ImageUsageFlags::TRANSFER_SRC,
-                false,
-            )?;
-
-            let msaa_color = if sample_count == ViewportMsaa::X4 {
-                match create_viewport_image(
-                    gpu,
-                    width,
-                    height,
-                    VIEWPORT_COLOR_FORMAT,
-                    vk::SampleCountFlags::TYPE_4,
-                    vk::ImageUsageFlags::COLOR_ATTACHMENT,
-                    false,
-                ) {
-                    Ok(msaa) => Some(msaa),
-                    Err(err) => {
-                        gpu.device.destroy_image_view(resolve_view, None);
-                        gpu.device.destroy_image(resolve_image, None);
-                        gpu.device.free_memory(resolve_memory, None);
-                        return Err(err);
-                    }
-                }
-            } else {
-                None
-            };
-
-            let (depth_image, depth_memory, depth_view) = match create_viewport_image(
-                gpu,
-                width,
-                height,
-                DEPTH_FORMAT,
-                sample_count.vk_sample_count(),
-                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
-                true,
-            ) {
-                Ok(depth) => depth,
-                Err(err) => {
-                    if let Some((img, mem, view)) = msaa_color {
-                        gpu.device.destroy_image_view(view, None);
-                        gpu.device.destroy_image(img, None);
-                        gpu.device.free_memory(mem, None);
-                    }
-                    gpu.device.destroy_image_view(resolve_view, None);
-                    gpu.device.destroy_image(resolve_image, None);
-                    gpu.device.free_memory(resolve_memory, None);
-                    return Err(err);
-                }
-            };
-
-            Ok(Self {
-                width,
-                height,
-                sample_count,
-                depth_mode,
-                resolve_image,
-                resolve_memory,
-                resolve_view,
-                resolve_layout: vk::ImageLayout::UNDEFINED,
-                msaa_color,
-                depth_image,
-                depth_memory,
-                depth_view,
-            })
-        }
-    }
-
-    /// 销毁全部视口附件图像、视图与显存。
-    ///
-    /// # Safety
-    /// 调用方须确保已无在飞命令缓冲区引用这些附件。
-    unsafe fn destroy(self, gpu: &Gpu) {
-        let device = &gpu.device;
-        if let Some((img, mem, view)) = self.msaa_color {
-            device.destroy_image_view(view, None);
-            device.destroy_image(img, None);
-            device.free_memory(mem, None);
-        }
-        device.destroy_image_view(self.depth_view, None);
-        device.destroy_image(self.depth_image, None);
-        device.free_memory(self.depth_memory, None);
-        device.destroy_image_view(self.resolve_view, None);
-        device.destroy_image(self.resolve_image, None);
-        device.free_memory(self.resolve_memory, None);
-    }
-}
-
-/// 渲染器托管的单个离屏 3D 视口实例与自定义 Pass 状态。
-#[derive(Debug)]
-struct ManagedViewport3D {
-    pass: Box<dyn CustomViewportPass>,
-    slot: u32,
-    desc: ViewportRenderPassDesc,
-    desired_extent: Option<(u32, u32)>,
-    attachments: Option<ViewportAttachments>,
-    /// 挂起等待前序在飞帧围栏退役后再切换 Bindless 绑定的新离屏附件。
-    pending_attachments: Option<ViewportAttachments>,
-    has_rendered: bool,
-}
-
-/// 按在飞帧代次对齐的通用延迟销毁队列（纯 CPU 状态机，便于无头单测）。
-#[derive(Debug)]
-pub(crate) struct DeferredDestroyQueue<T> {
-    pending: VecDeque<(u64, T)>,
-}
-
-impl<T> Default for DeferredDestroyQueue<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T> DeferredDestroyQueue<T> {
-    /// 创建空的延迟销毁队列。
-    pub(crate) const fn new() -> Self {
-        Self {
-            pending: VecDeque::new(),
-        }
-    }
-
-    /// 将待销毁对象登记到队列中，至少在 `frames_in_flight` 帧提交并退役后才允许回收。
-    pub(crate) fn defer(&mut self, current_frame: u64, frames_in_flight: u32, item: T) {
-        let retire_at = current_frame.saturating_add(u64::from(frames_in_flight.max(1)));
-        self.pending.push_back((retire_at, item));
-    }
-
-    /// 取出全部在 `completed_frame` 代次时已安全退役的对象并交由回调销毁。
-    pub(crate) fn drain_ready_with(&mut self, completed_frame: u64, mut on_reclaim: impl FnMut(T)) {
-        while let Some((retire_at, _)) = self.pending.front() {
-            if *retire_at > completed_frame {
-                break;
-            }
-            if let Some((_, item)) = self.pending.pop_front() {
-                on_reclaim(item);
-            }
-        }
-    }
-
-    /// 强制排空队列中全部对象（用于渲染器销毁且设备已空闲时）。
-    pub(crate) fn drain_all_with(&mut self, mut on_reclaim: impl FnMut(T)) {
-        while let Some((_, item)) = self.pending.pop_front() {
-            on_reclaim(item);
-        }
-    }
-
-    /// 当前滞留等待退役的对象数量。
-    pub(crate) fn len(&self) -> usize {
-        self.pending.len()
-    }
-
-    /// 当前队列是否为空。
-    #[allow(dead_code)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.pending.is_empty()
-    }
-}
-
 /// 为单个渲染器分配独立的图形命令池与逐帧同步原语。
 fn create_renderer_frames(gpu: &Gpu) -> Result<(vk::CommandPool, Vec<FrameSync>), GpuError> {
     // SAFETY: 仅在有效设备上创建命令池、命令缓冲区与围栏；若中途失败会完整清理已创建句柄。
@@ -1222,213 +446,6 @@ fn create_renderer_frames(gpu: &Gpu) -> Result<(vk::CommandPool, Vec<FrameSync>)
         }
         Ok((command_pool, frames))
     }
-}
-
-/// 创建托管外部 RGBA8 纹理的底层 Vulkan 图像、显存与图像视图。
-fn create_managed_external_image(
-    gpu: &Gpu,
-    desc: ManagedExternalTextureDesc,
-) -> Result<ManagedExternalTexture, GpuError> {
-    create_managed_external_image_with_usage(
-        gpu,
-        desc,
-        vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
-        false,
-    )
-}
-
-fn create_managed_external_storage_image(
-    gpu: &Gpu,
-    desc: ManagedExternalTextureDesc,
-) -> Result<ManagedExternalTexture, GpuError> {
-    create_managed_external_image_with_usage(
-        gpu,
-        desc,
-        vk::ImageUsageFlags::SAMPLED
-            | vk::ImageUsageFlags::STORAGE
-            | vk::ImageUsageFlags::TRANSFER_DST,
-        true,
-    )
-}
-
-fn create_managed_external_image_with_usage(
-    gpu: &Gpu,
-    desc: ManagedExternalTextureDesc,
-    usage: vk::ImageUsageFlags,
-    storage_capable: bool,
-) -> Result<ManagedExternalTexture, GpuError> {
-    let format = desc.vk_format();
-    // SAFETY: 顺序创建图像、显存与视图；任意步骤失败都会回滚已创建对象。
-    unsafe {
-        let device = &gpu.device;
-        let image = device
-            .create_image(
-                &vk::ImageCreateInfo::default()
-                    .image_type(vk::ImageType::TYPE_2D)
-                    .format(format)
-                    .extent(vk::Extent3D {
-                        width: desc.width,
-                        height: desc.height,
-                        depth: 1,
-                    })
-                    .mip_levels(1)
-                    .array_layers(1)
-                    .samples(vk::SampleCountFlags::TYPE_1)
-                    .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(usage)
-                    .initial_layout(vk::ImageLayout::UNDEFINED),
-                None,
-            )
-            .map_err(GpuError::from)?;
-        let requirements = device.get_image_memory_requirements(image);
-        let type_index = match gpu
-            .memory_type_index_for_bits(requirements.memory_type_bits, MemoryKind::DeviceLocal)
-        {
-            Some(index) => index,
-            None => {
-                device.destroy_image(image, None);
-                return Err(GpuError::Allocation(
-                    "no device-local memory for managed external texture".into(),
-                ));
-            }
-        };
-        let memory = match device.allocate_memory(
-            &vk::MemoryAllocateInfo::default()
-                .allocation_size(requirements.size)
-                .memory_type_index(type_index),
-            None,
-        ) {
-            Ok(memory) => memory,
-            Err(err) => {
-                device.destroy_image(image, None);
-                return Err(GpuError::from(err));
-            }
-        };
-        if let Err(err) = device.bind_image_memory(image, memory, 0) {
-            device.destroy_image(image, None);
-            device.free_memory(memory, None);
-            return Err(GpuError::from(err));
-        }
-        let view = match device.create_image_view(
-            &vk::ImageViewCreateInfo::default()
-                .image(image)
-                .view_type(vk::ImageViewType::TYPE_2D)
-                .format(format)
-                .subresource_range(
-                    vk::ImageSubresourceRange::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .level_count(1)
-                        .layer_count(1),
-                ),
-            None,
-        ) {
-            Ok(view) => view,
-            Err(err) => {
-                device.destroy_image(image, None);
-                device.free_memory(memory, None);
-                return Err(GpuError::from(err));
-            }
-        };
-        Ok(ManagedExternalTexture {
-            desc,
-            image,
-            memory,
-            view,
-            storage_capable,
-        })
-    }
-}
-
-/// 经临时 Staging 缓冲区将紧凑 RGBA8 像素上传至目标图像并转换为 `SHADER_READ_ONLY_OPTIMAL`。
-fn upload_rgba8_to_image(
-    gpu: &Gpu,
-    image: vk::Image,
-    width: u32,
-    height: u32,
-    old_layout: vk::ImageLayout,
-    rgba: &[u8],
-) -> Result<(), GpuError> {
-    let staging = gpu.create_buffer(
-        rgba.len() as u64,
-        vk::BufferUsageFlags::TRANSFER_SRC,
-        MemoryKind::HostVisible,
-        "managed-external-staging",
-    )?;
-    // SAFETY: `staging` 由本次调用独占，写入并刷写后经一次性命令缓冲区拷贝并等待完成再释放。
-    let upload_result = unsafe {
-        if !gpu.write_host(&staging, 0, rgba) {
-            Err(GpuError::Allocation(
-                "managed external staging buffer is not host mapped".into(),
-            ))
-        } else {
-            let (src_stage, src_access) = if old_layout == vk::ImageLayout::UNDEFINED {
-                (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
-            } else {
-                (
-                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                    vk::AccessFlags2::SHADER_SAMPLED_READ,
-                )
-            };
-            let to_copy = [image_barrier(
-                image,
-                old_layout,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                src_stage,
-                src_access,
-                vk::PipelineStageFlags2::COPY,
-                vk::AccessFlags2::TRANSFER_WRITE,
-                false,
-            )];
-            let to_shader_read = [image_barrier(
-                image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags2::COPY,
-                vk::AccessFlags2::TRANSFER_WRITE,
-                vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                vk::AccessFlags2::SHADER_SAMPLED_READ,
-                false,
-            )];
-            let cmd = gpu.begin_single_time()?;
-            gpu.device.cmd_pipeline_barrier2(
-                *cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_copy),
-            );
-            gpu.device.cmd_copy_buffer_to_image(
-                *cmd,
-                staging.raw,
-                image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[vk::BufferImageCopy::default()
-                    .buffer_offset(0)
-                    .buffer_row_length(0)
-                    .buffer_image_height(0)
-                    .image_subresource(
-                        vk::ImageSubresourceLayers::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
-                            .mip_level(0)
-                            .base_array_layer(0)
-                            .layer_count(1),
-                    )
-                    .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
-                    .image_extent(vk::Extent3D {
-                        width,
-                        height,
-                        depth: 1,
-                    })],
-            );
-            gpu.device.cmd_pipeline_barrier2(
-                *cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_shader_read),
-            );
-            gpu.end_single_time(cmd)
-        }
-    };
-    // SAFETY: `end_single_time` 已等待图形队列完成或命令从未提交，暂存缓冲区可安全销毁。
-    unsafe {
-        gpu.destroy_buffer(&staging);
-    }
-    upload_result
 }
 
 /// 渲染器主体：管理设备资源与帧执行调度。
@@ -1489,9 +506,8 @@ pub struct Renderer {
     generation: UploadGeneration,
     frame_index: u64,
     pub stats: FrameStats,
-    /// 背景模糊暂存目标。
-    blur: BlurTargets,
-    pending_texture_blurs: Vec<PendingTextureBlur>,
+    /// 应用内亚克力背景模糊与零拷贝外部纹理模糊子管线。
+    backdrop_blur: BackdropBlurPipeline,
     /// 用于暂存场景字节的复用缓冲区（跨帧保留容量，仅清空内容以实现每帧零分配）。
     staging_bytes: Vec<u8>,
     /// 跨帧复用的暂存字节区间列表。
@@ -1502,18 +518,12 @@ pub struct Renderer {
     atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
     /// 供调用方注册外部纹理的 Bindless 槽位（`48..304`）簿记器。
     external_slots: ExternalTextureSlots,
-    /// 由渲染器创建并托管生命周期的外部 RGBA8 纹理表（键为外部槽位索引）。
-    managed_external: HashMap<u32, ManagedExternalTexture>,
-    /// 已解绑等待在飞帧退役的托管外部纹理延迟销毁队列。
-    deferred_external_destroys: DeferredDestroyQueue<ManagedExternalTexture>,
+    /// 由渲染器全权托管生命周期的外部 RGBA8 纹理子管理器。
+    external_textures: ExternalTextureManager,
     /// 双路径视频表面上传管理器（Tier 1 零拷贝导入 + Tier 2 异步 Staging 环 + 延迟销毁）。
     video: crate::video::VideoSurfaceManager,
-    /// 已注册的自定义离屏 3D 视口渲染 Pass 映射表。
-    viewport_passes: HashMap<ViewportId, ManagedViewport3D>,
-    /// 视口重建或注销后等待在飞帧退役的旧附件延迟销毁队列。
-    deferred_viewport_destroys: DeferredDestroyQueue<ViewportAttachments>,
-    /// 累计录制的自定义 3D 视口 Pass 调度次数（供测试与诊断读取后清零）。
-    viewport_pass_dispatches: u32,
+    /// 自定义离屏 3D 视口渲染 Pass 子管理器。
+    viewport_3d: Viewport3DManager,
     /// 动态多页 BC7 图集与持久化异步 Staging 上传管理器。
     bc7_atlas: Bc7AtlasManager,
     tile_atlas: TileAtlasManager,
@@ -1522,14 +532,8 @@ pub struct Renderer {
     ///
     /// 必须传入图像句柄，因为仅图像本体可执行布局转换（视图不携带布局信息）。
     external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
-    /// 外接无 `SAMPLED` 用途的交换链图像需要渲染 `BackdropRequest` 时使用的离屏中转附件。
-    backdrop_scratch: Option<BackdropScratch>,
-    /// 尺寸或格式变更退役的旧中转附件延迟销毁队列。
-    deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
     /// 按需扩容退役的旧瞬态上传环缓冲延迟销毁队列（保护在飞帧 BDA 读取）。
     deferred_ring_destroys: DeferredDestroyQueue<Buffer>,
-    /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
-    using_backdrop_scratch: bool,
     /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
     external_color_format: vk::Format,
     /// 借用图像是否为交换链图像（渲染后须转换至 `PRESENT_SRC_KHR` 交给呈现引擎）。
@@ -1571,7 +575,7 @@ impl core::fmt::Debug for Renderer {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn image_barrier(
+pub(crate) fn image_barrier(
     image: vk::Image,
     old: vk::ImageLayout,
     new: vk::ImageLayout,
@@ -1639,7 +643,7 @@ impl RenderTarget {
         }
     }
 
-    unsafe fn create_image(
+    pub(crate) unsafe fn create_image(
         gpu: &Gpu,
         width: u32,
         height: u32,
@@ -1924,26 +928,19 @@ impl Renderer {
             generation: UploadGeneration::empty(),
             frame_index: 0,
             stats: FrameStats::default(),
-            blur: BlurTargets::new(),
-            pending_texture_blurs: Vec::new(),
+            backdrop_blur: BackdropBlurPipeline::new(),
             staging_bytes: Vec::new(),
             staging_spans: Vec::new(),
             staging_patches: Vec::new(),
             atlases: None,
             external_slots: ExternalTextureSlots::default(),
-            managed_external: HashMap::new(),
-            deferred_external_destroys: DeferredDestroyQueue::new(),
+            external_textures: ExternalTextureManager::new(),
             video,
-            viewport_passes: HashMap::new(),
-            deferred_viewport_destroys: DeferredDestroyQueue::new(),
-            viewport_pass_dispatches: 0,
+            viewport_3d: Viewport3DManager::new(),
             bc7_atlas,
             tile_atlas,
             external_color: None,
-            backdrop_scratch: None,
-            deferred_scratch_destroys: DeferredDestroyQueue::new(),
             deferred_ring_destroys: DeferredDestroyQueue::new(),
-            using_backdrop_scratch: false,
             external_color_format: COLOR_FORMAT,
             external_present: false,
             external_ready: vk::Semaphore::null(),
@@ -2273,10 +1270,16 @@ impl Renderer {
         }
         // 围栏等待完成后，至少 `frames_in_flight` 帧前解绑的托管外部纹理已不再被 GPU 引用。
         let completed_generation = self.frame_index.saturating_add(1);
-        self.reclaim_deferred_external_textures(completed_generation);
+        self.external_textures
+            .reclaim_deferred(&self.gpu, completed_generation);
         self.video.reclaim_deferred(&self.gpu, completed_generation);
-        self.reclaim_deferred_viewports(completed_generation);
-        self.promote_pending_viewport_attachments()?;
+        self.viewport_3d
+            .reclaim_deferred(&self.gpu, completed_generation);
+        self.viewport_3d.promote_pending_attachments(
+            &self.gpu,
+            &self.pipelines,
+            self.frame_index,
+        )?;
         self.bc7_atlas
             .reclaim_deferred(&self.gpu, &mut self.external_slots, completed_generation);
         self.tile_atlas
@@ -2587,29 +1590,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// 重置可见性计数器并打包解析后的 BDA 帧推送常量。
-    fn ensure_backdrop_scratch(
-        &mut self,
-        format: vk::Format,
-        width: u32,
-        height: u32,
-    ) -> Result<(), GpuError> {
-        let w = width.max(1);
-        let h = height.max(1);
-        if let Some(scratch) = &self.backdrop_scratch {
-            if scratch.format == format && scratch.width == w && scratch.height == h {
-                return Ok(());
-            }
-        }
-        if let Some(old) = self.backdrop_scratch.take() {
-            let frames_in_flight = self.frames.len() as u32;
-            self.deferred_scratch_destroys
-                .defer(self.frame_index, frames_in_flight, old);
-        }
-        self.backdrop_scratch = Some(BackdropScratch::new(&self.gpu, format, w, h)?);
-        Ok(())
-    }
-
     fn record_frame(
         &mut self,
         cmd: vk::CommandBuffer,
@@ -2617,30 +1597,41 @@ impl Renderer {
         upload: &UploadPlan,
         frame_slot: usize,
     ) -> Result<(), GpuError> {
-        self.blur.set_cursor = 0;
-        self.using_backdrop_scratch = false;
-        if let Some((_, _, ext_w, ext_h)) = self.external_color {
-            if !scene.backdrops.is_empty() && ext_w > 0 && ext_h > 0 {
-                self.ensure_backdrop_scratch(self.external_color_format, ext_w, ext_h)?;
-                self.using_backdrop_scratch = true;
-            }
-        }
+        let frames_in_flight = self.frames.len() as u32;
+        self.backdrop_blur.begin_frame(
+            &self.gpu,
+            self.external_color,
+            self.external_color_format,
+            !scene.backdrops.is_empty(),
+            self.frame_index,
+            frames_in_flight,
+        )?;
         // ---- 0. BC7 异步 Staging 批量上传与帧内零拷贝纹理模糊 ----------------
         self.bc7_atlas.record_pending_uploads(
             &self.gpu,
             cmd,
             frame_slot,
             self.frame_index,
-            self.frames.len() as u32,
+            frames_in_flight,
         )?;
         self.tile_atlas.record_pending_uploads(
             &self.gpu,
             cmd,
             frame_slot,
             self.frame_index,
-            self.frames.len() as u32,
+            frames_in_flight,
         )?;
-        self.record_pending_texture_blurs(cmd, frame_slot)?;
+        self.backdrop_blur.record_pending_texture_blurs(
+            &self.gpu,
+            &mut self.pipelines,
+            &self.external_textures,
+            &self.video,
+            &mut self.stats,
+            cmd,
+            frame_slot,
+            self.frame_index,
+            frames_in_flight,
+        )?;
 
         let patches_offset = self.frame_slices.patches_offset(frame_slot);
 
@@ -2692,7 +1683,7 @@ impl Renderer {
             .graphics_for_format(&self.gpu, active_format)?;
 
         // 在 UI 主 Pass 开启前录制全部活跃的离屏 3D 视口 Pass，确保同帧 UI 可直接采样无黑帧。
-        self.record_custom_viewport_passes(cmd);
+        self.viewport_3d.record_passes(&self.gpu, cmd);
 
         let total_prims = scene.primitives.len() as u32;
         let canvas_count = scene.canvas_primitive_count.min(total_prims);
@@ -2836,97 +1827,13 @@ impl Renderer {
             self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
         }
 
-        if self.using_backdrop_scratch {
-            if let (Some((ext_image, _, ext_w, ext_h)), Some(scratch)) =
-                (self.external_color, self.backdrop_scratch.as_mut())
-            {
-                let pre_copy = [
-                    image_barrier(
-                        scratch.image,
-                        scratch.layout,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        vk::PipelineStageFlags2::TRANSFER,
-                        vk::AccessFlags2::TRANSFER_READ,
-                        false,
-                    ),
-                    image_barrier(
-                        ext_image,
-                        vk::ImageLayout::UNDEFINED,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        vk::PipelineStageFlags2::TOP_OF_PIPE,
-                        vk::AccessFlags2::NONE,
-                        vk::PipelineStageFlags2::TRANSFER,
-                        vk::AccessFlags2::TRANSFER_WRITE,
-                        false,
-                    ),
-                ];
-                let copy_region = [vk::ImageCopy::default()
-                    .src_subresource(vk::ImageSubresourceLayers {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    })
-                    .dst_subresource(vk::ImageSubresourceLayers {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    })
-                    .extent(vk::Extent3D {
-                        width: ext_w.min(scratch.width),
-                        height: ext_h.min(scratch.height),
-                        depth: 1,
-                    })];
-                let final_layout = if self.external_present {
-                    vk::ImageLayout::PRESENT_SRC_KHR
-                } else {
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
-                };
-                let (dst_stage, dst_access) = if self.external_present {
-                    (
-                        vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                        vk::AccessFlags2::NONE,
-                    )
-                } else {
-                    (
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                    )
-                };
-                let post_copy = [image_barrier(
-                    ext_image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    final_layout,
-                    vk::PipelineStageFlags2::TRANSFER,
-                    vk::AccessFlags2::TRANSFER_WRITE,
-                    dst_stage,
-                    dst_access,
-                    false,
-                )];
-                // SAFETY: scratch 与交换链图像同尺寸同格式，拷贝后按需转至 PRESENT_SRC_KHR。
-                unsafe {
-                    self.gpu.device.cmd_pipeline_barrier2(
-                        cmd,
-                        &vk::DependencyInfo::default().image_memory_barriers(&pre_copy),
-                    );
-                    self.gpu.device.cmd_copy_image(
-                        cmd,
-                        scratch.image,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        ext_image,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &copy_region,
-                    );
-                    self.gpu.device.cmd_pipeline_barrier2(
-                        cmd,
-                        &vk::DependencyInfo::default().image_memory_barriers(&post_copy),
-                    );
-                }
-                scratch.layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
-            }
+        if self.backdrop_blur.is_using_scratch() {
+            self.backdrop_blur.finish_frame_scratch_copy(
+                &self.gpu,
+                cmd,
+                self.external_color,
+                self.external_present,
+            );
         } else if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color)
         {
             // 交换链图像必须以 `PRESENT_SRC_KHR` 布局交给呈现引擎，否则 `vkQueuePresentKHR` 会报错。
@@ -2949,9 +1856,7 @@ impl Renderer {
             }
         }
 
-        for handle in self.blur.pending_releases.drain(..) {
-            self.blur.pool.release(handle);
-        }
+        self.backdrop_blur.release_frame_pool_handles();
 
         self.mark(cmd, 5, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
 
@@ -2961,7 +1866,7 @@ impl Renderer {
     /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
     #[must_use]
     pub fn blur_pool_creation_count(&self) -> u64 {
-        self.blur.pool.creation_count()
+        self.backdrop_blur.pool_creation_count()
     }
 
     /// 为每个请求执行背景虚化链：采样、模糊、合成。
@@ -2972,46 +1877,33 @@ impl Renderer {
         backdrop_pipeline: vk::Pipeline,
         frame_slot: usize,
     ) -> Result<(), GpuError> {
-        if scene.backdrops.is_empty() {
-            return Ok(());
-        }
-        debug_assert!(
-            !self.blur.graph.passes.is_empty(),
-            "the backdrop render graph must compile"
-        );
-        let (width, height, color_image, color_view) = if self.using_backdrop_scratch {
-            if let Some(scratch) = &self.backdrop_scratch {
-                (scratch.width, scratch.height, scratch.image, scratch.view)
-            } else {
-                return Ok(());
-            }
-        } else {
-            match self.external_color {
-                Some((image, view, w, h)) => (w, h, image, view),
-                None => (
-                    self.target.width,
-                    self.target.height,
-                    self.target.color,
-                    self.target.color_view,
-                ),
-            }
+        let fallback_target = match self.external_color {
+            Some((image, view, w, h)) => (w, h, image, view),
+            None => (
+                self.target.width,
+                self.target.height,
+                self.target.color,
+                self.target.color_view,
+            ),
         };
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        for request in scene.backdrops {
-            self.record_one_backdrop(
-                cmd,
-                request,
-                width,
-                height,
-                color_image,
-                color_view,
-                backdrop_pipeline,
-                frame_slot,
-            )?;
-        }
-        Ok(())
+        let target_layout = if self.external_color.is_none() {
+            Some(&mut self.target.layout)
+        } else {
+            None
+        };
+        self.backdrop_blur.record_backdrop(
+            &self.gpu,
+            &mut self.pipelines,
+            &mut self.stats,
+            cmd,
+            scene.backdrops,
+            fallback_target,
+            target_layout,
+            backdrop_pipeline,
+            frame_slot,
+            self.frame_index,
+            self.frames.len() as u32,
+        )
     }
 
     /// 仅为匹配指定 `tier_z` 分段的背板请求执行模糊与合成；
@@ -3026,456 +1918,35 @@ impl Renderer {
         tier_z: u16,
         include_above_tier: bool,
     ) -> Result<(), GpuError> {
-        if scene.backdrops.is_empty() {
-            return Ok(());
-        }
-        let (width, height, color_image, color_view) = if self.using_backdrop_scratch {
-            if let Some(scratch) = &self.backdrop_scratch {
-                (scratch.width, scratch.height, scratch.image, scratch.view)
-            } else {
-                return Ok(());
-            }
+        let fallback_target = match self.external_color {
+            Some((image, view, w, h)) => (w, h, image, view),
+            None => (
+                self.target.width,
+                self.target.height,
+                self.target.color,
+                self.target.color_view,
+            ),
+        };
+        let target_layout = if self.external_color.is_none() {
+            Some(&mut self.target.layout)
         } else {
-            match self.external_color {
-                Some((image, view, w, h)) => (w, h, image, view),
-                None => (
-                    self.target.width,
-                    self.target.height,
-                    self.target.color,
-                    self.target.color_view,
-                ),
-            }
+            None
         };
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        for request in scene.backdrops {
-            let matches = if tier_z == 0 {
-                request.split_z == 0
-            } else if include_above_tier {
-                request.split_z >= tier_z
-            } else {
-                request.split_z == tier_z
-            };
-            if matches {
-                self.record_one_backdrop(
-                    cmd,
-                    request,
-                    width,
-                    height,
-                    color_image,
-                    color_view,
-                    backdrop_pipeline,
-                    frame_slot,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn record_one_backdrop(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        request: &BackdropRequest,
-        width: u32,
-        height: u32,
-        color_image: vk::Image,
-        color_view: vk::ImageView,
-        backdrop_pipeline: vk::Pipeline,
-        frame_slot: usize,
-    ) -> Result<(), GpuError> {
-        use unbound_graph::TextureFormat;
-
-        let (levels, offset) = backdrop_blur_plan(request.radius, width, height);
-
-        // 场景颜色附件转换为着色器只读采样源。
-        let to_sample = [image_barrier(
-            color_image,
-            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-            vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
-            vk::AccessFlags2::SHADER_READ,
-            false,
-        )];
-        // SAFETY: 向自有命令缓冲区录制命令。
-        unsafe {
-            self.gpu.device.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_sample),
-            );
-        }
-        if self.using_backdrop_scratch {
-            if let Some(scratch) = &mut self.backdrop_scratch {
-                scratch.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-            }
-        } else if self.external_color.is_none() {
-            self.target.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        }
-
-        let current_frame = self.frame_index;
-        let frames_in_flight = self.frames.len() as u32;
-
-        // 为单轮 Dual-Kawase 金字塔按 256px 桶对齐分配 `R16G16B16A16_SFLOAT` 中间纹理：
-        // 拖拽缩放窗口时，只要仍在同一 256px 桶内即可直接复用底层纹理，消除逐像素重建与延后销毁抖动；
-        // 各 Pass 通过 `uv_rect` 严格限定有效逻辑子区域，且 `backdrop.frag` 按 `textureSize` 归一化采样，
-        // 保证视觉输出与精确尺寸分配完全一致。
-        let alloc_full_w = blur_bucket_dim(width);
-        let alloc_full_h = blur_bucket_dim(height);
-        let mut mip_handles = Vec::with_capacity(levels);
-        let mut mip_views = Vec::with_capacity(levels);
-        let mut mip_sizes = Vec::with_capacity(levels);
-        let mut mip_alloc_sizes = Vec::with_capacity(levels);
-        for lvl in 0..levels {
-            let shift = (lvl + 1) as u32;
-            let mw = (width >> shift).max(1);
-            let mh = (height >> shift).max(1);
-            let alloc_mw = (alloc_full_w >> shift).max(1);
-            let alloc_mh = (alloc_full_h >> shift).max(1);
-            let desc = unbound_graph::TextureDesc::new(alloc_mw, alloc_mh, TextureFormat::Rgba16f);
-            let handle = self.blur.pool.acquire(desc);
-            let (view, image, is_new) = self.blur.ensure(
-                &self.gpu,
-                handle.slot,
-                desc,
-                current_frame,
-                frames_in_flight,
-            )?;
-            if is_new {
-                self.transition_blur_image(cmd, image);
-            }
-            mip_handles.push(handle);
-            mip_views.push(view);
-            mip_sizes.push((mw, mh));
-            mip_alloc_sizes.push((alloc_mw, alloc_mh));
-        }
-
-        let full_desc =
-            unbound_graph::TextureDesc::new(alloc_full_w, alloc_full_h, TextureFormat::Rgba16f);
-        let full = self.blur.pool.acquire(full_desc);
-        let (full_view, full_image, full_new) = self.blur.ensure(
+        self.backdrop_blur.record_backdrop_for_tier(
             &self.gpu,
-            full.slot,
-            full_desc,
-            current_frame,
-            frames_in_flight,
-        )?;
-        if full_new {
-            self.transition_blur_image(cmd, full_image);
-        }
-
-        let scene_size = (width, height);
-
-        // 单轮 Dual-Kawase 降采样：scene -> mip[0] -> ... -> mip[levels - 1]。
-        let mut src_view = color_view;
-        let mut src_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        let mut src_size = scene_size;
-        let mut src_uv_rect = [0.0, 0.0, 1.0, 1.0];
-        for lvl in 0..levels {
-            let set_idx = self.blur.set_cursor;
-            self.blur.set_cursor += 1;
-            self.blur_pass(
-                cmd,
-                frame_slot,
-                set_idx,
-                self.pipelines.backdrop_blur_down,
-                src_view,
-                src_layout,
-                mip_views[lvl],
-                mip_sizes[lvl],
-                src_size,
-                src_uv_rect,
-                offset,
-                lvl as u32,
-            )?;
-            src_view = mip_views[lvl];
-            src_layout = vk::ImageLayout::GENERAL;
-            src_size = mip_sizes[lvl];
-            src_uv_rect = blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]);
-        }
-
-        // 单轮 Dual-Kawase 升采样：mip[levels - 1] -> ... -> mip[0] -> full。
-        for lvl in (0..levels).rev() {
-            let (dst_view, dst_size) = if lvl == 0 {
-                (full_view, scene_size)
-            } else {
-                (mip_views[lvl - 1], mip_sizes[lvl - 1])
-            };
-            let set_idx = self.blur.set_cursor;
-            self.blur.set_cursor += 1;
-            self.blur_pass(
-                cmd,
-                frame_slot,
-                set_idx,
-                self.pipelines.backdrop_blur_up,
-                mip_views[lvl],
-                vk::ImageLayout::GENERAL,
-                dst_view,
-                dst_size,
-                mip_sizes[lvl],
-                blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]),
-                offset,
-                lvl as u32,
-            )?;
-        }
-
-        let comp_set = self.blur.set_cursor;
-        self.blur.set_cursor += 1;
-        let comp_ds = self.bind_blur_binding(
-            frame_slot,
-            comp_set,
-            full_view,
-            vk::ImageLayout::GENERAL,
-            full_view,
-        )?;
-        self.composite_backdrop(
+            &mut self.pipelines,
+            &mut self.stats,
             cmd,
-            request,
-            width,
-            height,
-            color_image,
-            color_view,
-            comp_ds,
+            scene.backdrops,
+            fallback_target,
+            target_layout,
             backdrop_pipeline,
-        );
-
-        for handle in mip_handles {
-            self.blur.pending_releases.push(handle);
-        }
-        self.blur.pending_releases.push(full);
-        Ok(())
-    }
-
-    /// 将新建模糊图像转换到计算着色器可读写的 `GENERAL` 布局。
-    fn transition_blur_image(&self, cmd: vk::CommandBuffer, image: vk::Image) {
-        let ready = [image_barrier(
-            image,
-            vk::ImageLayout::UNDEFINED,
-            vk::ImageLayout::GENERAL,
-            vk::PipelineStageFlags2::TOP_OF_PIPE,
-            vk::AccessFlags2::NONE,
-            vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_WRITE,
-            false,
-        )];
-        // SAFETY: 向自有命令缓冲区录制命令。
-        unsafe {
-            self.gpu.device.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&ready),
-            );
-        }
-    }
-
-    /// 将预分配描述符集指向源/目标图像对，仅当绑定发生变化时才写入描述符。
-    fn bind_blur_binding(
-        &mut self,
-        frame_slot: usize,
-        set_index: usize,
-        source_view: vk::ImageView,
-        source_layout: vk::ImageLayout,
-        dest_view: vk::ImageView,
-    ) -> Result<vk::DescriptorSet, GpuError> {
-        let slot = frame_slot % self.frames.len().max(1);
-        let ds = self.pipelines.ensure_blur_set(&self.gpu, slot, set_index)?;
-        if self.blur.bindings.len() <= slot {
-            self.blur.bindings.resize_with(slot + 1, Vec::new);
-        }
-        if self.blur.bindings[slot].len() <= set_index {
-            self.blur.bindings[slot].resize(set_index + 1, None);
-        }
-        let binding = (source_view, source_layout, dest_view);
-        if self.blur.bindings[slot][set_index] == Some(binding) {
-            return Ok(ds);
-        }
-        // SAFETY: 录制前渲染器已等待该帧槽位退役，且同帧内按单调游标独占 `set_index`。
-        unsafe {
-            self.pipelines.update_blur_set(
-                &self.gpu,
-                slot,
-                set_index,
-                source_view,
-                source_layout,
-                dest_view,
-            );
-        }
-        self.blur.bindings[slot][set_index] = Some(binding);
-        Ok(ds)
-    }
-
-    /// 调度一步 Dual-Kawase 计算并插入屏障使写入对下一读取者可见。
-    #[allow(clippy::too_many_arguments)]
-    fn blur_pass(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        frame_slot: usize,
-        set_index: usize,
-        pipeline: vk::Pipeline,
-        source_view: vk::ImageView,
-        source_layout: vk::ImageLayout,
-        dest_view: vk::ImageView,
-        dest_size: (u32, u32),
-        _source_size: (u32, u32),
-        source_uv_rect: [f32; 4],
-        radius: f32,
-        iteration: u32,
-    ) -> Result<(), GpuError> {
-        let ds =
-            self.bind_blur_binding(frame_slot, set_index, source_view, source_layout, dest_view)?;
-
-        let push = BlurPush {
-            uv_rect: source_uv_rect,
-            dst_size: [dest_size.0 as f32, dest_size.1 as f32],
-            radius,
-            iteration,
-        };
-        // SAFETY: 命令缓冲区处于录制状态；管线、布局与描述符集均归本渲染器所有。
-        unsafe {
-            let device = &self.gpu.device;
-            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
-            device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::COMPUTE,
-                self.pipelines.blur_layout,
-                0,
-                &[ds],
-                &[],
-            );
-            device.cmd_push_constants(
-                cmd,
-                self.pipelines.blur_layout,
-                vk::ShaderStageFlags::COMPUTE
-                    | vk::ShaderStageFlags::VERTEX
-                    | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                bytemuck::bytes_of(&push),
-            );
-            device.cmd_dispatch(
-                cmd,
-                dest_size.0.div_ceil(8).max(1),
-                dest_size.1.div_ceil(8).max(1),
-                1,
-            );
-        }
-        self.stats.compute_dispatches += 1;
-
-        let visible = [vk::MemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
-            .dst_stage_mask(
-                vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
-            )
-            .dst_access_mask(vk::AccessFlags2::SHADER_READ)];
-        // SAFETY: 向自有命令缓冲区录制命令。
-        unsafe {
-            self.gpu.device.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().memory_barriers(&visible),
-            );
-        }
-        Ok(())
-    }
-
-    /// 将模糊后的全分辨率纹理合成回目标矩形区域。
-    #[allow(clippy::too_many_arguments)]
-    fn composite_backdrop(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        request: &BackdropRequest,
-        width: u32,
-        height: u32,
-        color_image: vk::Image,
-        color_view: vk::ImageView,
-        descriptor_set: vk::DescriptorSet,
-        backdrop_pipeline: vk::Pipeline,
-    ) {
-        // `request.radius` 表示 Dual-Kawase 模糊半径，`request.corner_radii` 才是四角圆角半径；
-        // 不再将全零圆角误回退为模糊半径，避免直角或小圆角背板被错误裁切。
-        let push = BackdropCompositePush {
-            rect: request.rect,
-            radii: request.corner_radii,
-            tint_color: request.tint_color,
-            params: [
-                request.luminosity_opacity,
-                request.noise_opacity,
-                request.saturation,
-                0.0,
-            ],
-        };
-        let to_attachment = [image_barrier(
-            color_image,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            vk::PipelineStageFlags2::FRAGMENT_SHADER,
-            vk::AccessFlags2::SHADER_READ,
-            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-            false,
-        )];
-        // SAFETY: 处于录制状态且目标图像由本帧独占。
-        unsafe {
-            let device = &self.gpu.device;
-            device.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_attachment),
-            );
-            let color_attachment = [vk::RenderingAttachmentInfo::default()
-                .image_view(color_view)
-                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .load_op(vk::AttachmentLoadOp::LOAD)
-                .store_op(vk::AttachmentStoreOp::STORE)];
-            let area = vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: vk::Extent2D { width, height },
-            };
-            device.cmd_begin_rendering(
-                cmd,
-                &vk::RenderingInfo::default()
-                    .render_area(area)
-                    .layer_count(1)
-                    .color_attachments(&color_attachment),
-            );
-            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, backdrop_pipeline);
-            device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.pipelines.blur_layout,
-                0,
-                &[descriptor_set],
-                &[],
-            );
-            device.cmd_push_constants(
-                cmd,
-                self.pipelines.blur_layout,
-                vk::ShaderStageFlags::COMPUTE
-                    | vk::ShaderStageFlags::VERTEX
-                    | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                bytemuck::bytes_of(&push),
-            );
-            let viewport = vk::Viewport {
-                x: 0.0,
-                y: 0.0,
-                width: width as f32,
-                height: height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
-            };
-            device.cmd_set_viewport(cmd, 0, &[viewport]);
-            device.cmd_set_scissor(cmd, 0, &[area]);
-            device.cmd_draw(cmd, 3, 1, 0, 0);
-            device.cmd_end_rendering(cmd);
-        }
-        self.stats.draw_calls += 1;
-        if self.using_backdrop_scratch {
-            if let Some(scratch) = &mut self.backdrop_scratch {
-                scratch.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
-            }
-        } else if self.external_color.is_none() {
-            self.target.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
-        }
+            frame_slot,
+            self.frame_index,
+            self.frames.len() as u32,
+            tier_z,
+            include_above_tier,
+        )
     }
 
     /// 为后续渲染帧启用 GPU 时间戳计时。
@@ -3546,7 +2017,7 @@ impl Renderer {
     /// # Errors
     /// 若 `slot` 非有效外部槽位则返回 [`GpuError::InvalidArgument`]。
     pub fn release_external_texture(&mut self, slot: u32) -> Result<(), GpuError> {
-        if self.managed_external.contains_key(&slot) {
+        if self.external_textures.contains(slot) {
             return self.destroy_external_texture(slot);
         }
         if self.video.contains_slot(slot) {
@@ -3576,45 +2047,13 @@ impl Renderer {
         desc: ManagedExternalTextureDesc,
         rgba: &[u8],
     ) -> Result<u32, GpuError> {
-        desc.validate_rgba(rgba)?;
-        let slot = self.external_slots.allocate().ok_or_else(|| {
-            GpuError::InvalidArgument(format!(
-                "all {} external bindless slots are in use",
-                crate::pipeline::EXTERNAL_TEXTURE_SLOTS
-            ))
-        })?;
-        let texture = match create_managed_external_image(&self.gpu, desc) {
-            Ok(tex) => tex,
-            Err(error) => {
-                self.external_slots.release(slot);
-                return Err(error);
-            }
-        };
-        if let Err(error) = upload_rgba8_to_image(
+        self.external_textures.upload_rgba8(
             &self.gpu,
-            texture.image,
-            desc.width,
-            desc.height,
-            vk::ImageLayout::UNDEFINED,
+            &self.pipelines,
+            &mut self.external_slots,
+            desc,
             rgba,
-        ) {
-            // SAFETY: 图像尚未绑定到任何描述符集，可立即销毁。
-            unsafe { texture.destroy(&self.gpu) };
-            self.external_slots.release(slot);
-            return Err(error);
-        }
-        let sampler = self.pipelines.sampler_for(desc.filter, desc.address_mode);
-        if let Err(error) =
-            self.pipelines
-                .bind_external_texture(&self.gpu, slot, texture.view, sampler)
-        {
-            // SAFETY: 描述符绑定失败，无帧引用该纹理，可立即销毁。
-            unsafe { texture.destroy(&self.gpu) };
-            self.external_slots.release(slot);
-            return Err(error);
-        }
-        self.managed_external.insert(slot, texture);
-        Ok(slot)
+        )
     }
 
     /// 动态切换已托管外部 RGBA8 纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
@@ -3627,24 +2066,8 @@ impl Renderer {
         filter: crate::pipeline::ExternalTextureFilter,
         address_mode: crate::pipeline::TextureAddressMode,
     ) -> Result<(), GpuError> {
-        if !ExternalTextureSlots::owns(slot) {
-            return Err(GpuError::InvalidArgument(format!(
-                "bindless slot {slot} is not an external texture slot ({}..{})",
-                crate::pipeline::EXTERNAL_TEXTURE_BASE,
-                crate::pipeline::MAX_RGBA_BINDLESS_SLOTS
-            )));
-        }
-        let Some(texture) = self.managed_external.get_mut(&slot) else {
-            return Err(GpuError::InvalidArgument(format!(
-                "bindless slot {slot} is not a managed external texture"
-            )));
-        };
-        let sampler = self.pipelines.sampler_for(filter, address_mode);
-        self.pipelines
-            .bind_external_texture(&self.gpu, slot, texture.view, sampler)?;
-        texture.desc.filter = filter;
-        texture.desc.address_mode = address_mode;
-        Ok(())
+        self.external_textures
+            .set_sampler(&self.gpu, &self.pipelines, slot, filter, address_mode)
     }
 
     /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写。
@@ -3653,28 +2076,7 @@ impl Renderer {
     /// 当 `slot` 非托管外部槽位或 `rgba.len()` 与该槽位既有尺寸不匹配时返回
     /// [`GpuError::InvalidArgument`]；底层传输失败时透传对应 [`GpuError`]。
     pub fn update_external_rgba8(&mut self, slot: u32, rgba: &[u8]) -> Result<(), GpuError> {
-        if !ExternalTextureSlots::owns(slot) {
-            return Err(GpuError::InvalidArgument(format!(
-                "bindless slot {slot} is not an external texture slot ({}..{})",
-                crate::pipeline::EXTERNAL_TEXTURE_BASE,
-                crate::pipeline::MAX_RGBA_BINDLESS_SLOTS
-            )));
-        }
-        let Some(texture) = self.managed_external.get(&slot) else {
-            return Err(GpuError::InvalidArgument(format!(
-                "bindless slot {slot} is not a managed external texture"
-            )));
-        };
-        texture.desc.validate_rgba(rgba)?;
-        let (image, width, height) = (texture.image, texture.desc.width, texture.desc.height);
-        upload_rgba8_to_image(
-            &self.gpu,
-            image,
-            width,
-            height,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            rgba,
-        )
+        self.external_textures.update_rgba8(&self.gpu, slot, rgba)
     }
 
     /// 立即解除托管外部纹理槽的描述符绑定并归还槽位，底层 Vulkan 对象推入延迟销毁队列。
@@ -3686,36 +2088,26 @@ impl Renderer {
     /// # Errors
     /// 当 `slot` 不属于当前已托管外部纹理时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_external_texture(&mut self, slot: u32) -> Result<(), GpuError> {
-        if !ExternalTextureSlots::owns(slot) {
-            return Err(GpuError::InvalidArgument(format!(
-                "bindless slot {slot} is not an external texture slot"
-            )));
-        }
-        let Some(texture) = self.managed_external.remove(&slot) else {
-            return Err(GpuError::InvalidArgument(format!(
-                "bindless slot {slot} is not a managed external texture"
-            )));
-        };
-        if let Err(error) = self.pipelines.unbind_external_texture(&self.gpu, slot) {
-            self.managed_external.insert(slot, texture);
-            return Err(error);
-        }
-        self.external_slots.release(slot);
-        self.deferred_external_destroys
-            .defer(self.frame_index, self.frames.len() as u32, texture);
-        Ok(())
+        self.external_textures.destroy_texture(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            self.frame_index,
+            self.frames.len() as u32,
+            slot,
+        )
     }
 
     /// 查询指定外部槽位对应的托管纹理描述；若槽位未托管则返回 `None`。
     #[must_use]
     pub fn managed_external_texture_desc(&self, slot: u32) -> Option<ManagedExternalTextureDesc> {
-        self.managed_external.get(&slot).map(|tex| tex.desc)
+        self.external_textures.desc(slot)
     }
 
     /// 当前处于延迟销毁队列中等待在飞帧退役的托管外部纹理数量。
     #[must_use]
     pub fn pending_external_texture_destroys(&self) -> usize {
-        self.deferred_external_destroys.len()
+        self.external_textures.pending_destroys()
     }
 
     /// 返回当前渲染器设备协商后的视频帧上传能力与层级画像。
@@ -3798,8 +2190,8 @@ impl Renderer {
         output_slot: Option<u32>,
         params: crate::texture_blur::TextureBlurParams,
     ) -> Result<u32, GpuError> {
-        let (width, height) = if let Some(tex) = self.managed_external.get(&source_slot) {
-            (tex.desc.width, tex.desc.height)
+        let (width, height) = if let Some(desc) = self.external_textures.desc(source_slot) {
+            (desc.width, desc.height)
         } else if let Some((_, w, h)) = self.video.slot_view_and_size(source_slot) {
             (w, h)
         } else {
@@ -3814,282 +2206,18 @@ impl Renderer {
             return Ok(source_slot);
         }
 
-        // 决定复用既有同封顶尺寸可存储输出槽位，或分配新的托管外部存储纹理槽位。
-        let (dst_slot, dst_newly_created) = if let Some(existing_slot) = output_slot {
-            if let Some(existing) = self.managed_external.get(&existing_slot) {
-                if existing.storage_capable
-                    && existing.desc.width == dst_w
-                    && existing.desc.height == dst_h
-                {
-                    (existing_slot, false)
-                } else {
-                    let (slot, _, _, newly_created) =
-                        self.allocate_blur_output_slot(width, height)?;
-                    (slot, newly_created)
-                }
-            } else {
-                let (slot, _, _, newly_created) = self.allocate_blur_output_slot(width, height)?;
-                (slot, newly_created)
-            }
-        } else {
-            let (slot, _, _, newly_created) = self.allocate_blur_output_slot(width, height)?;
-            (slot, newly_created)
-        };
-
-        if let Some(existing) = self
-            .pending_texture_blurs
-            .iter_mut()
-            .find(|item| item.dst_slot == dst_slot)
-        {
-            existing.source_slot = source_slot;
-            existing.plan = plan;
-            existing.dst_newly_created |= dst_newly_created;
-        } else {
-            self.pending_texture_blurs.push(PendingTextureBlur {
-                source_slot,
-                dst_slot,
-                plan,
-                dst_newly_created,
-            });
-        }
+        let (dst_slot, dst_newly_created) = self.external_textures.ensure_blur_output_slot(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            output_slot,
+            dst_w,
+            dst_h,
+        )?;
+        self.backdrop_blur
+            .enqueue_texture_blur(source_slot, dst_slot, plan, dst_newly_created);
 
         Ok(dst_slot)
-    }
-
-    /// 在当前帧命令缓冲区中录制所有待处理的零拷贝外部纹理模糊计算 Pass。
-    fn record_pending_texture_blurs(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        frame_slot: usize,
-    ) -> Result<(), GpuError> {
-        let pending = core::mem::take(&mut self.pending_texture_blurs);
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let gpu = Arc::clone(&self.gpu);
-        let current_frame = self.frame_index;
-        let frames_in_flight = self.frames.len() as u32;
-        for item in pending {
-            let Some(source_view) = self
-                .managed_external
-                .get(&item.source_slot)
-                .map(|tex| tex.view)
-                .or_else(|| {
-                    self.video
-                        .slot_view_and_size(item.source_slot)
-                        .map(|(view, _, _)| view)
-                })
-            else {
-                continue;
-            };
-            let Some((dst_image, dst_view)) = self
-                .managed_external
-                .get(&item.dst_slot)
-                .map(|tex| (tex.image, tex.view))
-            else {
-                continue;
-            };
-
-            let half_desc = unbound_graph::TextureDesc::new(
-                item.plan.half_size.0,
-                item.plan.half_size.1,
-                unbound_graph::TextureFormat::Rgba8,
-            );
-            let half = self.blur.pool.acquire(half_desc);
-            let (half_view, half_image, half_new) =
-                self.blur
-                    .ensure(&gpu, half.slot, half_desc, current_frame, frames_in_flight)?;
-
-            let mut quarter_handle = None;
-            let (quarter_view, quarter_image, quarter_new) = if let Some((qw, qh)) =
-                item.plan.quarter_size
-            {
-                let quarter_desc =
-                    unbound_graph::TextureDesc::new(qw, qh, unbound_graph::TextureFormat::Rgba8);
-                let quarter = self.blur.pool.acquire(quarter_desc);
-                quarter_handle = Some(quarter);
-                self.blur.ensure(
-                    &gpu,
-                    quarter.slot,
-                    quarter_desc,
-                    current_frame,
-                    frames_in_flight,
-                )?
-            } else {
-                (vk::ImageView::null(), vk::Image::null(), false)
-            };
-
-            if half_new {
-                self.transition_blur_image(cmd, half_image);
-            }
-            if quarter_new {
-                self.transition_blur_image(cmd, quarter_image);
-            }
-            let (dst_old_layout, src_stage, src_access) = if item.dst_newly_created {
-                (
-                    vk::ImageLayout::UNDEFINED,
-                    vk::PipelineStageFlags2::TOP_OF_PIPE,
-                    vk::AccessFlags2::NONE,
-                )
-            } else {
-                (
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                    vk::AccessFlags2::SHADER_SAMPLED_READ,
-                )
-            };
-            let to_general = [image_barrier(
-                dst_image,
-                dst_old_layout,
-                vk::ImageLayout::GENERAL,
-                src_stage,
-                src_access,
-                vk::PipelineStageFlags2::COMPUTE_SHADER,
-                vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_SAMPLED_READ,
-                false,
-            )];
-            // SAFETY: 向当前帧命令缓冲区录制目标图像布局转换屏障。
-            unsafe {
-                gpu.device.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().image_memory_barriers(&to_general),
-                );
-            }
-
-            let mut round_source_view = source_view;
-            let mut round_source_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-            for step in &item.plan.steps {
-                let (pipeline, step_src_view, step_src_layout, step_dst_view) = match step.kind {
-                    crate::texture_blur::KawasePassKind::Downsample => {
-                        if step.iteration == 0 {
-                            (
-                                self.pipelines.blur_down,
-                                round_source_view,
-                                round_source_layout,
-                                half_view,
-                            )
-                        } else {
-                            (
-                                self.pipelines.blur_down,
-                                half_view,
-                                vk::ImageLayout::GENERAL,
-                                quarter_view,
-                            )
-                        }
-                    }
-                    crate::texture_blur::KawasePassKind::Upsample => {
-                        if step.iteration == 1 {
-                            (
-                                self.pipelines.blur_up,
-                                quarter_view,
-                                vk::ImageLayout::GENERAL,
-                                half_view,
-                            )
-                        } else {
-                            (
-                                self.pipelines.blur_up,
-                                half_view,
-                                vk::ImageLayout::GENERAL,
-                                dst_view,
-                            )
-                        }
-                    }
-                };
-                let ds_index = self.blur.set_cursor;
-                self.blur.set_cursor += 1;
-                self.blur_pass(
-                    cmd,
-                    frame_slot,
-                    ds_index,
-                    pipeline,
-                    step_src_view,
-                    step_src_layout,
-                    step_dst_view,
-                    step.dst_size,
-                    step.src_size,
-                    [0.0, 0.0, 1.0, 1.0],
-                    step.offset_radius,
-                    step.iteration,
-                )?;
-                if matches!(step.kind, crate::texture_blur::KawasePassKind::Upsample)
-                    && step.iteration == 0
-                {
-                    round_source_view = dst_view;
-                    round_source_layout = vk::ImageLayout::GENERAL;
-                }
-            }
-
-            let to_read = [image_barrier(
-                dst_image,
-                vk::ImageLayout::GENERAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags2::COMPUTE_SHADER,
-                vk::AccessFlags2::SHADER_STORAGE_WRITE,
-                vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                vk::AccessFlags2::SHADER_SAMPLED_READ,
-                false,
-            )];
-            // SAFETY: 录制完成后将输出纹理转换回片元着色器只读采样布局。
-            unsafe {
-                gpu.device.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().image_memory_barriers(&to_read),
-                );
-            }
-
-            self.blur.pending_releases.push(half);
-            if let Some(quarter) = quarter_handle {
-                self.blur.pending_releases.push(quarter);
-            }
-        }
-        Ok(())
-    }
-
-    /// 分配支持计算存储写入的托管外部模糊输出纹理并绑定至新 Bindless 槽位。
-    fn allocate_blur_output_slot(
-        &mut self,
-        width: u32,
-        height: u32,
-    ) -> Result<(u32, vk::Image, vk::ImageView, bool), GpuError> {
-        let slot = self.external_slots.allocate().ok_or_else(|| {
-            GpuError::InvalidArgument(format!(
-                "all {} external bindless slots are in use",
-                crate::pipeline::EXTERNAL_TEXTURE_SLOTS
-            ))
-        })?;
-        let (dst_w, dst_h) = capped_blur_output_extent(width, height);
-        let desc = ManagedExternalTextureDesc::new(dst_w, dst_h, false);
-        let texture = match create_managed_external_storage_image(&self.gpu, desc) {
-            Ok(tex) => tex,
-            Err(error) => {
-                self.external_slots.release(slot);
-                return Err(error);
-            }
-        };
-        let sampler = self.pipelines.sampler_for(desc.filter, desc.address_mode);
-        if let Err(error) =
-            self.pipelines
-                .bind_external_texture(&self.gpu, slot, texture.view, sampler)
-        {
-            // SAFETY: 绑定失败且无帧引用，可立即销毁纹理对象。
-            unsafe { texture.destroy(&self.gpu) };
-            self.external_slots.release(slot);
-            return Err(error);
-        }
-        let image = texture.image;
-        let view = texture.view;
-        self.managed_external.insert(slot, texture);
-        Ok((slot, image, view, true))
-    }
-
-    /// 回收已完成全部在飞帧引用的延迟销毁外部纹理。
-    fn reclaim_deferred_external_textures(&mut self, completed_generation: u64) {
-        let gpu = &self.gpu;
-        self.deferred_external_destroys
-            .drain_ready_with(completed_generation, |texture| {
-                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该纹理。
-                unsafe { texture.destroy(gpu) };
-            });
     }
 
     /// 当前已注册的外部纹理槽位数量。
@@ -4108,42 +2236,8 @@ impl Renderer {
         &mut self,
         pass: Box<dyn CustomViewportPass>,
     ) -> Result<u32, GpuError> {
-        let id = pass.viewport_id();
-        let mut desc = pass.render_pass_desc();
-        desc.viewport_id = id;
-        desc.render_scale = clamp_render_scale(desc.render_scale);
-
-        if let Some(existing) = self.viewport_passes.get_mut(&id) {
-            desc.bindless_slot = existing.slot;
-            existing.pass = pass;
-            existing.desc = desc;
-            return Ok(existing.slot);
-        }
-
-        let slot = self.external_slots.allocate().ok_or_else(|| {
-            GpuError::InvalidArgument(format!(
-                "all {} external bindless slots are in use",
-                crate::pipeline::EXTERNAL_TEXTURE_SLOTS
-            ))
-        })?;
-        if let Err(error) = self.pipelines.unbind_external_texture(&self.gpu, slot) {
-            self.external_slots.release(slot);
-            return Err(error);
-        }
-        desc.bindless_slot = slot;
-        self.viewport_passes.insert(
-            id,
-            ManagedViewport3D {
-                pass,
-                slot,
-                desc,
-                desired_extent: None,
-                attachments: None,
-                pending_attachments: None,
-                has_rendered: false,
-            },
-        );
-        Ok(slot)
+        self.viewport_3d
+            .register_pass(&self.gpu, &self.pipelines, &mut self.external_slots, pass)
     }
 
     /// 注销指定 3D 视口 Pass：解绑并归还 Bindless 槽位，旧离屏附件推入延迟销毁队列。
@@ -4151,32 +2245,13 @@ impl Renderer {
     /// # Errors
     /// 当 `id` 未注册或解绑描述符槽位失败时返回 [`GpuError`]。
     pub fn unregister_viewport_pass(&mut self, id: ViewportId) -> Result<(), GpuError> {
-        let Some(entry) = self.viewport_passes.remove(&id) else {
-            return Err(GpuError::InvalidArgument(format!(
-                "viewport pass {} is not registered",
-                id.raw()
-            )));
-        };
-        if let Err(error) = self
-            .pipelines
-            .unbind_external_texture(&self.gpu, entry.slot)
-        {
-            self.viewport_passes.insert(id, entry);
-            return Err(error);
-        }
-        self.external_slots.release(entry.slot);
-        if let Some(pending) = entry.pending_attachments {
-            // SAFETY: 挂起附件尚未绑定到描述符集，无在飞帧引用，可直接销毁。
-            unsafe { pending.destroy(&self.gpu) };
-        }
-        if let Some(attachments) = entry.attachments {
-            self.deferred_viewport_destroys.defer(
-                self.frame_index,
-                self.gpu.frames_in_flight(),
-                attachments,
-            );
-        }
-        Ok(())
+        self.viewport_3d.unregister_pass(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            self.frame_index,
+            id,
+        )
     }
 
     /// 仅更新已注册 3D 视口的布局矩形、渲染缩放与物理尺寸，保留自定义 Pass 自身的
@@ -4191,18 +2266,8 @@ impl Renderer {
         render_scale: f32,
         physical_extent: Option<(u32, u32)>,
     ) -> Result<Option<u32>, GpuError> {
-        let mut desc = {
-            let Some(entry) = self.viewport_passes.get(&id) else {
-                return Err(GpuError::InvalidArgument(format!(
-                    "viewport pass {} is not registered",
-                    id.raw()
-                )));
-            };
-            entry.pass.render_pass_desc()
-        };
-        desc.bounds = bounds;
-        desc.render_scale = clamp_render_scale(render_scale);
-        self.sync_viewport_target(id, desc, physical_extent)
+        self.viewport_3d
+            .sync_layout(&self.gpu, id, bounds, render_scale, physical_extent)
     }
 
     /// 同步指定 3D 视口的渲染描述与目标物理尺寸，按需创建新附件并挂起等待安全绑定。
@@ -4211,88 +2276,42 @@ impl Renderer {
     ///   保留视口注册与既有槽位不释放；
     /// * 当尺寸、实际生效的 MSAA 采样数或深度模式变化时，先创建新附件暂存于 `pending_attachments`，
     ///   待 [`Self::render`] 完成 [`Self::wait_for_previous_frame`] 后再切换 Bindless 槽位并将旧附件
-    ///   推入 [`Self::deferred_viewport_destroys`]，彻底消除在飞帧描述符更新竞态与未初始化采样风险。
+    ///   推入延迟销毁队列，彻底消除在飞帧描述符更新竞态与未初始化采样风险。
     ///
     /// # Errors
     /// 当 `id` 未注册或离屏附件创建失败时返回 [`GpuError`]。
     pub fn sync_viewport_target(
         &mut self,
         id: ViewportId,
-        mut desc: ViewportRenderPassDesc,
+        desc: ViewportRenderPassDesc,
         physical_extent: Option<(u32, u32)>,
     ) -> Result<Option<u32>, GpuError> {
-        let Some(entry) = self.viewport_passes.get_mut(&id) else {
-            return Err(GpuError::InvalidArgument(format!(
-                "viewport pass {} is not registered",
-                id.raw()
-            )));
-        };
-        desc.viewport_id = id;
-        desc.bindless_slot = entry.slot;
-        desc.render_scale = clamp_render_scale(desc.render_scale);
-        entry.desc = desc;
-
-        let sanitized_extent = physical_extent.filter(|&(w, h)| w > 0 && h > 0);
-        entry.desired_extent = sanitized_extent;
-        let Some((w, h)) = sanitized_extent else {
-            return Ok(None);
-        };
-
-        let effective_msaa = resolve_viewport_msaa(&self.gpu, desc.sample_count);
-        let target_att = entry
-            .pending_attachments
-            .as_ref()
-            .or(entry.attachments.as_ref());
-        let needs_recreate = match target_att {
-            Some(att) => {
-                att.width != w
-                    || att.height != h
-                    || att.sample_count != effective_msaa
-                    || att.depth_mode != desc.depth_mode
-            }
-            None => true,
-        };
-        if needs_recreate {
-            let new_attachments =
-                ViewportAttachments::new(&self.gpu, w, h, effective_msaa, desc.depth_mode)?;
-            if let Some(superseded) = entry.pending_attachments.replace(new_attachments) {
-                // SAFETY: 被覆盖的挂起附件从未绑定到描述符集，无在飞帧引用，可直接销毁。
-                unsafe { superseded.destroy(&self.gpu) };
-            }
-        }
-        Ok(Some(entry.slot))
+        self.viewport_3d
+            .sync_target(&self.gpu, id, desc, physical_extent)
     }
 
     /// 查询指定 3D 视口可供 UI 采样的 Bindless 槽位（仅在完成首帧渲染且附件就绪后返回 `Some`）。
     #[must_use]
     pub fn viewport_bindless_slot(&self, id: ViewportId) -> Option<u32> {
-        self.viewport_passes.get(&id).and_then(|entry| {
-            if entry.has_rendered && entry.attachments.is_some() {
-                Some(entry.slot)
-            } else {
-                None
-            }
-        })
+        self.viewport_3d.bindless_slot(id)
     }
 
     /// 取出并清零累计录制的自定义 3D 视口 Pass 调度次数。
     #[must_use]
     pub fn take_viewport_pass_dispatches(&mut self) -> u32 {
-        core::mem::take(&mut self.viewport_pass_dispatches)
+        self.viewport_3d.take_pass_dispatches()
     }
 
     /// 返回当前全部已注册 3D 视口标识（按 [`ViewportId`] 升序排列）。
     #[must_use]
     pub fn viewport_ids(&self) -> Vec<ViewportId> {
-        let mut ids: Vec<ViewportId> = self.viewport_passes.keys().copied().collect();
-        ids.sort_unstable();
-        ids
+        self.viewport_3d.viewport_ids()
     }
 
     /// 当前处于延迟销毁队列中等待在飞帧退役的 3D 视口附件数量。
     #[must_use]
     pub fn pending_viewport_destroys(&self) -> usize {
-        self.deferred_viewport_destroys.len()
+        self.viewport_3d.pending_destroys()
     }
 
     /// 将指定 3D 视口的解析后离屏颜色图像回读为紧凑 RGBA8 像素数组。
@@ -4303,347 +2322,7 @@ impl Renderer {
         &mut self,
         id: ViewportId,
     ) -> Result<ViewportReadback, GpuError> {
-        let (image, width, height) = {
-            let Some(entry) = self.viewport_passes.get(&id) else {
-                return Err(GpuError::InvalidArgument(format!(
-                    "viewport pass {} is not registered",
-                    id.raw()
-                )));
-            };
-            let Some(att) = entry.attachments.as_ref() else {
-                return Err(GpuError::InvalidArgument(format!(
-                    "viewport pass {} has no allocated attachments",
-                    id.raw()
-                )));
-            };
-            if !entry.has_rendered
-                || att.resolve_layout != vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-            {
-                return Err(GpuError::InvalidArgument(format!(
-                    "viewport pass {} has not rendered yet",
-                    id.raw()
-                )));
-            }
-            (att.resolve_image, att.width, att.height)
-        };
-
-        let stride = width.checked_mul(4).ok_or_else(|| {
-            GpuError::InvalidArgument(format!(
-                "viewport readback stride overflow for width {width}"
-            ))
-        })?;
-        let byte_len = u64::from(stride)
-            .checked_mul(u64::from(height))
-            .ok_or_else(|| {
-                GpuError::InvalidArgument(format!(
-                    "viewport readback byte size overflow for {width}x{height}"
-                ))
-            })?;
-
-        self.gpu.wait_idle();
-        let staging = self.gpu.create_buffer(
-            byte_len,
-            vk::BufferUsageFlags::TRANSFER_DST,
-            MemoryKind::HostVisible,
-            "viewport-readback-staging",
-        )?;
-
-        let device = &self.gpu.device;
-        // SAFETY: 设备已空闲且临时宿主可见缓冲区由本次回读独占，拷贝完成后立即读取并销毁。
-        let copy_result: Result<ViewportReadback, GpuError> = (|| unsafe {
-            let cmd = self.gpu.begin_single_time()?;
-            let to_src = [image_barrier(
-                image,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                vk::AccessFlags2::SHADER_SAMPLED_READ,
-                vk::PipelineStageFlags2::COPY,
-                vk::AccessFlags2::TRANSFER_READ,
-                false,
-            )];
-            device.cmd_pipeline_barrier2(
-                *cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_src),
-            );
-            device.cmd_copy_image_to_buffer(
-                *cmd,
-                image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                staging.raw,
-                &[vk::BufferImageCopy::default()
-                    .buffer_offset(0)
-                    .buffer_row_length(width)
-                    .buffer_image_height(height)
-                    .image_subresource(
-                        vk::ImageSubresourceLayers::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
-                            .layer_count(1),
-                    )
-                    .image_extent(vk::Extent3D {
-                        width,
-                        height,
-                        depth: 1,
-                    })],
-            );
-            let to_shader_read = [image_barrier(
-                image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags2::COPY,
-                vk::AccessFlags2::TRANSFER_READ,
-                vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                vk::AccessFlags2::SHADER_SAMPLED_READ,
-                false,
-            )];
-            device.cmd_pipeline_barrier2(
-                *cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&to_shader_read),
-            );
-            self.gpu.end_single_time(cmd)?;
-
-            let len_usize = usize::try_from(byte_len).map_err(|_| {
-                GpuError::InvalidArgument(format!(
-                    "viewport readback size {byte_len} overflows usize"
-                ))
-            })?;
-            let mut rgba8 = vec![0u8; len_usize];
-            let Some(src_ptr) = staging.host_ptr(0) else {
-                return Err(GpuError::Allocation(
-                    "viewport readback staging buffer is not mapped".into(),
-                ));
-            };
-            core::ptr::copy_nonoverlapping(src_ptr, rgba8.as_mut_ptr(), len_usize);
-            Ok(ViewportReadback {
-                width,
-                height,
-                stride,
-                rgba8,
-            })
-        })();
-
-        // SAFETY: 单次传输命令缓冲区已同步执行完毕，可安全释放临时暂存缓冲区。
-        unsafe { self.gpu.destroy_buffer(&staging) };
-        copy_result
-    }
-
-    /// 回收已完成全部在飞帧引用的延迟销毁 3D 视口附件。
-    fn reclaim_deferred_viewports(&mut self, completed_generation: u64) {
-        let gpu = &self.gpu;
-        self.deferred_viewport_destroys
-            .drain_ready_with(completed_generation, |attachments| {
-                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用这些视口附件。
-                unsafe { attachments.destroy(gpu) };
-            });
-    }
-
-    /// 在前序帧围栏退役后，将挂起的新离屏视口附件提升为活跃附件并安全绑定至 Bindless 槽位。
-    fn promote_pending_viewport_attachments(&mut self) -> Result<(), GpuError> {
-        if self.viewport_passes.is_empty() {
-            return Ok(());
-        }
-        let mut ids: Vec<ViewportId> = self.viewport_passes.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            let Some(entry) = self.viewport_passes.get_mut(&id) else {
-                continue;
-            };
-            let Some(new_attachments) = entry.pending_attachments.take() else {
-                continue;
-            };
-            if let Err(error) = self.pipelines.bind_external_texture(
-                &self.gpu,
-                entry.slot,
-                new_attachments.resolve_view,
-                self.pipelines.sampler,
-            ) {
-                entry.pending_attachments = Some(new_attachments);
-                return Err(error);
-            }
-            if let Some(old_attachments) = entry.attachments.replace(new_attachments) {
-                self.deferred_viewport_destroys.defer(
-                    self.frame_index,
-                    self.gpu.frames_in_flight(),
-                    old_attachments,
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// 按 [`ViewportId`] 确定性升序录制全部活跃的离屏 3D 视口自定义 Pass。
-    fn record_custom_viewport_passes(&mut self, cmd: vk::CommandBuffer) {
-        if self.viewport_passes.is_empty() {
-            return;
-        }
-        let mut ids: Vec<ViewportId> = self.viewport_passes.keys().copied().collect();
-        ids.sort_unstable();
-
-        let device = &self.gpu.device;
-        for id in ids {
-            let Some(entry) = self.viewport_passes.get_mut(&id) else {
-                continue;
-            };
-            if entry.desired_extent.is_none() {
-                continue;
-            }
-            let Some(att) = entry.attachments.as_mut() else {
-                continue;
-            };
-
-            let (resolve_src_stage, resolve_src_access) =
-                if att.resolve_layout == vk::ImageLayout::UNDEFINED {
-                    (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
-                } else {
-                    (
-                        vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                        vk::AccessFlags2::SHADER_SAMPLED_READ,
-                    )
-                };
-
-            let mut pre_barriers = Vec::with_capacity(3);
-            pre_barriers.push(image_barrier(
-                att.resolve_image,
-                att.resolve_layout,
-                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                resolve_src_stage,
-                resolve_src_access,
-                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                false,
-            ));
-            if let Some((msaa_img, _, _)) = att.msaa_color {
-                pre_barriers.push(image_barrier(
-                    msaa_img,
-                    vk::ImageLayout::UNDEFINED,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::NONE,
-                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::COLOR_ATTACHMENT_READ
-                        | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                    false,
-                ));
-            }
-            pre_barriers.push(image_barrier(
-                att.depth_image,
-                vk::ImageLayout::UNDEFINED,
-                vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
-                vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                    | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                vk::AccessFlags2::NONE,
-                vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                    | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
-                    | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                true,
-            ));
-
-            let clear_color = vk::ClearValue {
-                color: vk::ClearColorValue {
-                    float32: entry.desc.clear_color,
-                },
-            };
-            let color_attachment = if let Some((_, _, msaa_view)) = att.msaa_color {
-                vk::RenderingAttachmentInfo::default()
-                    .image_view(msaa_view)
-                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .resolve_mode(vk::ResolveModeFlags::AVERAGE)
-                    .resolve_image_view(att.resolve_view)
-                    .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                    .clear_value(clear_color)
-            } else {
-                vk::RenderingAttachmentInfo::default()
-                    .image_view(att.resolve_view)
-                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::STORE)
-                    .clear_value(clear_color)
-            };
-            let color_attachments = [color_attachment];
-
-            let clear_depth = vk::ClearValue {
-                depth_stencil: vk::ClearDepthStencilValue {
-                    depth: att.depth_mode.clear_depth(),
-                    stencil: 0,
-                },
-            };
-            let depth_attachment = vk::RenderingAttachmentInfo::default()
-                .image_view(att.depth_view)
-                .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                .clear_value(clear_depth);
-
-            let render_area = vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: vk::Extent2D {
-                    width: att.width,
-                    height: att.height,
-                },
-            };
-            let rendering_info = vk::RenderingInfo::default()
-                .render_area(render_area)
-                .layer_count(1)
-                .color_attachments(&color_attachments)
-                .depth_attachment(&depth_attachment);
-
-            let viewport = vk::Viewport {
-                x: 0.0,
-                y: 0.0,
-                width: att.width as f32,
-                height: att.height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
-            };
-
-            // SAFETY: 命令缓冲区由当前帧独占，附件均处于有效生命周期且已完成布局转换。
-            unsafe {
-                device.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().image_memory_barriers(&pre_barriers),
-                );
-                device.cmd_begin_rendering(cmd, &rendering_info);
-                device.cmd_set_viewport(cmd, 0, &[viewport]);
-                device.cmd_set_scissor(cmd, 0, &[render_area]);
-            }
-
-            let ctx = ViewportPassContext {
-                device,
-                cmd,
-                extent: (att.width, att.height),
-                color_format: VIEWPORT_COLOR_FORMAT,
-                depth_format: DEPTH_FORMAT,
-                sample_count: att.sample_count,
-                desc: &entry.desc,
-            };
-            entry.pass.record_pass(&ctx);
-
-            let post_barriers = [image_barrier(
-                att.resolve_image,
-                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                vk::AccessFlags2::SHADER_SAMPLED_READ,
-                false,
-            )];
-            // SAFETY: 结束本次动态渲染 Pass 并将解析后颜色图像转为片元着色器只读采样布局。
-            unsafe {
-                device.cmd_end_rendering(cmd);
-                device.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().image_memory_barriers(&post_barriers),
-                );
-            }
-
-            att.resolve_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-            entry.has_rendered = true;
-            self.viewport_pass_dispatches = self.viewport_pass_dispatches.saturating_add(1);
-        }
+        self.viewport_3d.readback_rgba8(&self.gpu, id)
     }
 
     /// 返回当前设备的压缩纹理（BC7）硬件能力与生效后端快照。
@@ -4863,12 +2542,8 @@ impl Renderer {
                 .map_err(GpuError::from)?;
         }
         let completed_frame = self.frame_index;
-        self.blur.reap_retired(&self.gpu, completed_frame);
+        self.backdrop_blur.reap_retired(&self.gpu, completed_frame);
         let gpu = &self.gpu;
-        self.deferred_scratch_destroys
-            .drain_ready_with(completed_frame, |scratch| unsafe {
-                scratch.destroy(gpu);
-            });
         self.deferred_ring_destroys
             .drain_ready_with(completed_frame, |buffer| unsafe {
                 gpu.destroy_buffer(&buffer);
@@ -5297,15 +2972,12 @@ impl Renderer {
         unsafe {
             // 首 Pass 清除颜色附件；Overlay 叠加 Pass 紧随 `record_backdrop` 之后执行，
             // 颜色附件已处于 `COLOR_ATTACHMENT_OPTIMAL`，需以 `LOAD` 保留模糊背板并叠加浮层。
+            let scratch_info = self.backdrop_blur.active_scratch_info();
             let to_attachment = if clear_color {
-                [if self.using_backdrop_scratch {
-                    let scratch = self
-                        .backdrop_scratch
-                        .as_ref()
-                        .expect("using_backdrop_scratch requires backdrop_scratch");
+                [if let Some((image, _, _, _, layout)) = scratch_info {
                     image_barrier(
-                        scratch.image,
-                        scratch.layout,
+                        image,
+                        layout,
                         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                         vk::PipelineStageFlags2::TOP_OF_PIPE,
                         vk::AccessFlags2::NONE,
@@ -5338,11 +3010,8 @@ impl Renderer {
                     }
                 }]
             } else {
-                let image = if self.using_backdrop_scratch {
-                    self.backdrop_scratch
-                        .as_ref()
-                        .expect("using_backdrop_scratch requires backdrop_scratch")
-                        .image
+                let image = if let Some((image, _, _, _, _)) = scratch_info {
+                    image
                 } else {
                     match self.external_color {
                         Some((image, _, _, _)) => image,
@@ -5381,10 +3050,9 @@ impl Renderer {
                 cmd,
                 &vk::DependencyInfo::default().image_memory_barriers(&depth_ready),
             );
-            if self.using_backdrop_scratch {
-                if let Some(scratch) = &mut self.backdrop_scratch {
-                    scratch.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
-                }
+            if scratch_info.is_some() {
+                self.backdrop_blur
+                    .set_scratch_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
             } else if self.external_color.is_none() {
                 self.target.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
             }
@@ -5402,11 +3070,8 @@ impl Renderer {
                 },
             };
             // 颜色附件可能借用自交换链图像或中转附件；深度附件按在飞帧槽位隔离并归本渲染器所有。
-            let color_view = if self.using_backdrop_scratch {
-                self.backdrop_scratch
-                    .as_ref()
-                    .expect("using_backdrop_scratch requires backdrop_scratch")
-                    .view
+            let color_view = if let Some((_, view, _, _, _)) = scratch_info {
+                view
             } else {
                 match self.external_color {
                     Some((_, view, _, _)) => view,
@@ -5414,12 +3079,8 @@ impl Renderer {
                 }
             };
             // 渲染区域跟随借用附件尺寸，避免交换链缩放竞态期间裁剪或越界。
-            let (area_width, area_height) = if self.using_backdrop_scratch {
-                let scratch = self
-                    .backdrop_scratch
-                    .as_ref()
-                    .expect("using_backdrop_scratch requires backdrop_scratch");
-                (scratch.width, scratch.height)
+            let (area_width, area_height) = if let Some((_, _, w, h, _)) = scratch_info {
+                (w, h)
             } else {
                 match self.external_color {
                     Some((_, _, w, h)) => (w, h),
@@ -5854,35 +3515,17 @@ impl Renderer {
             this.video.destroy(&this.gpu);
         }
         // 清空全部存活、挂起及延迟销毁队列中的 3D 视口附件，避免任何显存或句柄泄漏。
-        for (_, entry) in this.viewport_passes.drain() {
-            if let Some(pending) = entry.pending_attachments {
-                // SAFETY: 设备已空闲且管线已销毁，可直接销毁挂起的 3D 视口附件。
-                unsafe { pending.destroy(&this.gpu) };
-            }
-            if let Some(attachments) = entry.attachments {
-                // SAFETY: 设备已空闲且管线已销毁，可直接销毁存活的 3D 视口附件。
-                unsafe { attachments.destroy(&this.gpu) };
-            }
-        }
-        {
-            let gpu = &this.gpu;
-            this.deferred_viewport_destroys
-                .drain_all_with(|attachments| {
-                    // SAFETY: 设备已空闲且管线已销毁，可立即排空全部延迟销毁的 3D 视口附件。
-                    unsafe { attachments.destroy(gpu) };
-                });
+        // SAFETY: 设备已空闲且管线描述符集已销毁。
+        unsafe {
+            this.viewport_3d.destroy(&this.gpu);
         }
         // 清空全部存活及延迟销毁队列中的托管外部纹理，避免任何显存或句柄泄漏。
-        for (_, texture) in this.managed_external.drain() {
-            // SAFETY: 设备已空闲，可直接销毁托管外部纹理。
-            unsafe { texture.destroy(&this.gpu) };
+        // SAFETY: 设备已空闲且管线描述符集已销毁。
+        unsafe {
+            this.external_textures.destroy(&this.gpu);
         }
         {
             let gpu = &this.gpu;
-            this.deferred_external_destroys.drain_all_with(|texture| {
-                // SAFETY: 设备已空闲，可立即排空全部延迟销毁对象。
-                unsafe { texture.destroy(gpu) };
-            });
             // SAFETY: 设备已空闲，排空并释放全部 BC7 与 RGBA8 瓦片图集页、独立纹理、延迟队列与 Staging 环缓冲。
             unsafe {
                 this.bc7_atlas.destroy_all(gpu);
@@ -5894,17 +3537,12 @@ impl Renderer {
             for slot_depth in &this.frame_depths {
                 slot_depth.destroy(&this.gpu);
             }
-            if let Some(scratch) = this.backdrop_scratch.take() {
-                scratch.destroy(&this.gpu);
-            }
-            this.deferred_scratch_destroys.drain_all_with(|scratch| {
-                scratch.destroy(&this.gpu);
-            });
+            this.backdrop_blur.destroy_scratch(&this.gpu);
             this.deferred_ring_destroys.drain_all_with(|buffer| {
                 this.gpu.destroy_buffer(&buffer);
             });
             this.target.destroy(&this.gpu);
-            this.blur.destroy(&this.gpu);
+            this.backdrop_blur.destroy_blur_targets(&this.gpu);
             for b in [
                 &this.pool_buffer,
                 &this.ring_buffer,
@@ -6012,6 +3650,7 @@ impl UploadGeneration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::custom_pass::{ViewportDepthMode, ViewportMsaa, ViewportPassContext};
     use crate::data::{PrimFlags, SubElement};
     use unbound_math::Vec2;
 
@@ -7097,45 +4736,6 @@ mod tests {
     }
 
     /// 校验托管外部 RGBA8 纹理描述的尺寸、字节长度、溢出保护与 sRGB 格式映射。
-    #[test]
-    fn managed_external_desc_validates_dimensions_and_byte_length() {
-        let linear = ManagedExternalTextureDesc::new(4, 3, false);
-        assert_eq!(linear.vk_format(), vk::Format::R8G8B8A8_UNORM);
-        assert_eq!(linear.expected_byte_len().unwrap(), 48);
-        assert_eq!(linear.validate_rgba(&[0u8; 48]).unwrap(), 48);
-
-        let srgb = ManagedExternalTextureDesc::new(2, 2, true);
-        // 统一使用 R8G8B8A8_UNORM，由片元着色器统一执行单次 srgb_to_linear 解码。
-        assert_eq!(srgb.vk_format(), vk::Format::R8G8B8A8_UNORM);
-        assert_eq!(srgb.expected_byte_len().unwrap(), 16);
-
-        // 0 宽高必须返回 InvalidArgument。
-        assert!(matches!(
-            ManagedExternalTextureDesc::new(0, 4, false).validate_rgba(&[]),
-            Err(GpuError::InvalidArgument(_))
-        ));
-        assert!(matches!(
-            ManagedExternalTextureDesc::new(4, 0, true).validate_rgba(&[]),
-            Err(GpuError::InvalidArgument(_))
-        ));
-
-        // 字节长度不足或超出均必须返回 InvalidArgument。
-        assert!(matches!(
-            linear.validate_rgba(&[0u8; 47]),
-            Err(GpuError::InvalidArgument(_))
-        ));
-        assert!(matches!(
-            linear.validate_rgba(&[0u8; 49]),
-            Err(GpuError::InvalidArgument(_))
-        ));
-
-        // 极大尺寸触发乘法溢出时也必须安全返回 InvalidArgument。
-        assert!(matches!(
-            ManagedExternalTextureDesc::new(u32::MAX, u32::MAX, false).expected_byte_len(),
-            Err(GpuError::InvalidArgument(_))
-        ));
-    }
-
     /// 验证外部纹理槽位边界（48..304）与 256 槽耗尽后的复用契约。
     #[test]
     fn external_slot_bounds_and_exhaustion_match_managed_contract() {
@@ -7232,42 +4832,6 @@ mod tests {
             None
         );
         assert_eq!(compute_grown_ring_total_bytes(2 << 20, 1024, 0), None);
-    }
-
-    #[test]
-    fn deferred_destroy_queue_respects_frames_in_flight_generations() {
-        let mut queue: DeferredDestroyQueue<u32> = DeferredDestroyQueue::new();
-        assert!(queue.is_empty());
-
-        // 在第 1 帧解绑，frames_in_flight = 2 -> 需推进至第 3 代次方可回收。
-        queue.defer(1, 2, 101);
-        // 在第 2 帧解绑，frames_in_flight = 2 -> 需推进至第 4 代次方可回收。
-        queue.defer(2, 2, 202);
-        assert_eq!(queue.len(), 2);
-
-        let mut reclaimed = Vec::new();
-        // 第 1 次帧提交（completed_generation = 2）：均未到期。
-        queue.drain_ready_with(2, |id| reclaimed.push(id));
-        assert!(reclaimed.is_empty());
-        assert_eq!(queue.len(), 2);
-
-        // 第 2 次帧提交（completed_generation = 3）：仅 101 到期，202 继续保留。
-        queue.drain_ready_with(3, |id| reclaimed.push(id));
-        assert_eq!(reclaimed, vec![101]);
-        assert_eq!(queue.len(), 1);
-
-        // 第 3 次帧提交（completed_generation = 4）：202 到期。
-        queue.drain_ready_with(4, |id| reclaimed.push(id));
-        assert_eq!(reclaimed, vec![101, 202]);
-        assert!(queue.is_empty());
-
-        // `drain_all_with` 用于渲染器销毁时强制排空所有剩余条目。
-        queue.defer(10, 3, 303);
-        queue.defer(11, 3, 404);
-        let mut flushed = Vec::new();
-        queue.drain_all_with(|id| flushed.push(id));
-        assert_eq!(flushed, vec![303, 404]);
-        assert!(queue.is_empty());
     }
 
     /// 验证 `Renderer::new_shared` 可基于同一 `Arc<Gpu>` 创建多个独立渲染器并互不干扰地渲染与销毁。
@@ -7403,86 +4967,6 @@ mod tests {
         // 槽位索引按帧数回环。
         assert_eq!(slices.patches_offset(2), slices.patches_offset(0));
         assert_eq!(slices.counters_offset(3), slices.counters_offset(1));
-    }
-
-    #[test]
-    fn backdrop_overlay_split_z_picks_lowest_positive_overlay_threshold() {
-        assert_eq!(backdrop_overlay_split_z(&[]), None);
-        let zero_only = [BackdropRequest::default()];
-        assert_eq!(backdrop_overlay_split_z(&zero_only), None);
-
-        let mixed = [
-            BackdropRequest {
-                split_z: 1132,
-                ..Default::default()
-            },
-            BackdropRequest {
-                split_z: 0,
-                ..Default::default()
-            },
-            BackdropRequest {
-                split_z: 1100,
-                ..Default::default()
-            },
-        ];
-        assert_eq!(backdrop_overlay_split_z(&mixed), Some(1100));
-    }
-
-    #[test]
-    fn backdrop_overlay_split_tiers_deduplicates_sorts_and_caps_at_four() {
-        let reqs = [
-            BackdropRequest {
-                split_z: 1200,
-                ..Default::default()
-            },
-            BackdropRequest {
-                split_z: 0,
-                ..Default::default()
-            },
-            BackdropRequest {
-                split_z: 900,
-                ..Default::default()
-            },
-            BackdropRequest {
-                split_z: 1100,
-                ..Default::default()
-            },
-            BackdropRequest {
-                split_z: 900,
-                ..Default::default()
-            },
-            BackdropRequest {
-                split_z: 1300,
-                ..Default::default()
-            },
-            BackdropRequest {
-                split_z: 1400,
-                ..Default::default()
-            },
-        ];
-        let (tiers, count) = backdrop_overlay_split_tiers(&reqs);
-        assert_eq!(count, MAX_BACKDROP_TIERS);
-        assert_eq!(tiers, [900, 1100, 1200, 1300]);
-    }
-
-    #[test]
-    fn backdrop_blur_plan_scales_levels_and_keeps_offsets_alias_free() {
-        let (lvl0, off0) = backdrop_blur_plan(0.0, 1920, 1080);
-        assert!((2..=3).contains(&lvl0));
-        assert!((0.5..=1.75).contains(&off0));
-
-        let (lvl20, off20) = backdrop_blur_plan(20.0, 1920, 1080);
-        assert_eq!(lvl20, 4);
-        assert!((0.5..=1.75).contains(&off20));
-
-        let (lvl30, off30) = backdrop_blur_plan(30.0, 1920, 1080);
-        assert_eq!(lvl30, 5);
-        assert!((0.5..=1.75).contains(&off30));
-
-        // 极小目标受限于分辨率上限时仍必须保持合法级数与安全偏移。
-        let (lvl_tiny, off_tiny) = backdrop_blur_plan(20.0, 8, 8);
-        assert_eq!(lvl_tiny, 2);
-        assert!((0.5..=1.75).contains(&off_tiny));
     }
 
     /// ADR-0069 验收：单轮高精度 Dual-Kawase 应用内亚克力必须保留局部透色光晕，
@@ -8057,31 +5541,5 @@ mod tests {
         }
 
         renderer.destroy();
-    }
-
-    #[test]
-    fn capped_blur_output_extent_preserves_aspect_ratio_and_caps_long_edge() {
-        assert_eq!(capped_blur_output_extent(3840, 2160), (512, 288));
-        assert_eq!(capped_blur_output_extent(2160, 3840), (288, 512));
-        assert_eq!(capped_blur_output_extent(7680, 4320), (512, 288));
-        assert_eq!(capped_blur_output_extent(400, 300), (400, 300));
-        assert_eq!(capped_blur_output_extent(512, 512), (512, 512));
-        assert_eq!(capped_blur_output_extent(0, 0), (1, 1));
-    }
-
-    #[test]
-    fn blur_bucket_alignment_and_uv_rect_are_consistent() {
-        assert_eq!(blur_bucket_dim(0), 256);
-        assert_eq!(blur_bucket_dim(1), 256);
-        assert_eq!(blur_bucket_dim(256), 256);
-        assert_eq!(blur_bucket_dim(257), 512);
-        assert_eq!(blur_bucket_dim(1100), 1280);
-        assert_eq!(blur_bucket_dim(1280), 1280);
-
-        let uv = blur_uv_rect((640, 360), (1280, 512));
-        assert_eq!(uv[0], 0.0);
-        assert_eq!(uv[1], 0.0);
-        assert!((uv[2] - 0.5).abs() < 1e-6);
-        assert!((uv[3] - (360.0 / 512.0)).abs() < 1e-6);
     }
 }

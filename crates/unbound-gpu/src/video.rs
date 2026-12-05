@@ -12,7 +12,7 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use ash::vk;
 use bytemuck::{Pod, Zeroable};
@@ -365,63 +365,7 @@ impl StagingRingScheduler {
 }
 
 /// 面向视频表面与临时外部导入图像的按帧代次延迟销毁队列。
-#[derive(Debug)]
-pub struct VideoDeferredDestroyQueue<T> {
-    pending: VecDeque<(u64, T)>,
-}
-
-impl<T> Default for VideoDeferredDestroyQueue<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T> VideoDeferredDestroyQueue<T> {
-    /// 创建空的视频延迟销毁队列。
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            pending: VecDeque::new(),
-        }
-    }
-
-    /// 将待销毁资源登记到队列中，至少在 `frames_in_flight` 帧退役后才允许回收。
-    pub fn defer(&mut self, current_frame: u64, frames_in_flight: u32, item: T) {
-        let retire_at = current_frame.saturating_add(u64::from(frames_in_flight.max(1)));
-        self.pending.push_back((retire_at, item));
-    }
-
-    /// 回收所有在 `completed_frame` 代次时已安全退役的对象。
-    pub fn drain_ready_with(&mut self, completed_frame: u64, mut on_reclaim: impl FnMut(T)) {
-        while let Some((retire_at, _)) = self.pending.front() {
-            if *retire_at > completed_frame {
-                break;
-            }
-            if let Some((_, item)) = self.pending.pop_front() {
-                on_reclaim(item);
-            }
-        }
-    }
-
-    /// 在设备空闲销毁阶段强制排空队列中的全部资源。
-    pub fn drain_all_with(&mut self, mut on_reclaim: impl FnMut(T)) {
-        while let Some((_, item)) = self.pending.pop_front() {
-            on_reclaim(item);
-        }
-    }
-
-    /// 当前等待退役的对象数量。
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.pending.len()
-    }
-
-    /// 队列是否为空。
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
-    }
-}
+pub type VideoDeferredDestroyQueue<T> = crate::deferred_destroy::DeferredDestroyQueue<T>;
 
 /// 单个托管视频图像资源（用于源多平面纹理或目标 RGBA8 纹理）。
 #[derive(Debug)]
@@ -2527,28 +2471,5 @@ mod tests {
         // 下一次回绕至槽位 1，若 GPU 已完成到 25，则无需等待即可零阻塞复用。
         assert_eq!(ring.acquire(25), (1, None));
         assert_eq!(ring.slot_timeline(0), 30);
-    }
-
-    #[test]
-    fn video_deferred_destroy_queue_retires_after_frames_in_flight() {
-        let mut queue = VideoDeferredDestroyQueue::new();
-        assert!(queue.is_empty());
-
-        queue.defer(10, 2, "frame10-surface");
-        queue.defer(11, 2, "frame11-imported");
-        assert_eq!(queue.len(), 2);
-
-        let mut reclaimed = Vec::new();
-        queue.drain_ready_with(11, |item| reclaimed.push(item));
-        assert!(reclaimed.is_empty());
-        assert_eq!(queue.len(), 2);
-
-        queue.drain_ready_with(12, |item| reclaimed.push(item));
-        assert_eq!(reclaimed, vec!["frame10-surface"]);
-        assert_eq!(queue.len(), 1);
-
-        queue.drain_all_with(|item| reclaimed.push(item));
-        assert_eq!(reclaimed, vec!["frame10-surface", "frame11-imported"]);
-        assert!(queue.is_empty());
     }
 }

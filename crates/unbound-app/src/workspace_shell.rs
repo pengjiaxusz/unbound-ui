@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CommandId, CursorKind, HitRegion, PointerButton, builtin_commands};
+use unbound_input::{CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayEntry;
@@ -28,11 +28,11 @@ use unbound_widgets::search_box::{SearchBoxEscapeStage, SearchBoxEvent, search_b
 use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
     AlignX, AlignY, ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
-    ChromeCollapseState, ColorSwatchDesc, ContextMenuState, ControlState, CrossSpaceJumpRequest,
-    DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger, ExternalSpaceTabEntry,
-    FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState, MULTI_SPLIT_GUTTER_SIZE,
-    MenuDesc, MenuItem, NestedFrameMetrics, OpenTabFlyoutEntry, PopoverDesc, SWATCH_SIZE,
-    SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    ChromeCollapseState, ColorSwatchDesc, ContextMenuDismissReason, ControlState,
+    CrossSpaceJumpRequest, DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger,
+    ExternalSpaceTabEntry, FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState,
+    MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, PopoverDesc,
+    SWATCH_SIZE, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
     TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripLayout, VerticalTabStripWidget,
@@ -68,9 +68,13 @@ use unbound_workspace::{
     WorkspaceSpaceManager, resolve_restore_plan,
 };
 
+use crate::shell_context_menu::{
+    ShellContextAction, ShellContextMenuSession, ShellContextMenuTarget, ShellMenuContext,
+    build_tab_menu_context, compose_shell_context_menu,
+};
 use crate::workspace_delegate::{
     DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContentInset,
-    TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceMenuAction,
+    WorkspaceContentRenderContext, WorkspaceDelegate,
 };
 use crate::workspace_drag::{
     DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
@@ -293,134 +297,6 @@ struct MultiSplitGutterDrag {
     last_axis_pos: f32,
     total_extent: f32,
     baseline_weights: Vec<f64>,
-}
-
-/// 右键菜单动作路由条目（与 `MenuItem` 索引路径一一对应）。
-#[derive(Clone, Debug, PartialEq)]
-enum ShellContextAction {
-    NewTabInGroup {
-        group_id: WorkspaceNodeId,
-        after_slot_id: SlotId,
-    },
-    AddToExistingColorGroup {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-        color_group_id: ColorGroupId,
-    },
-    AddToNewColorGroup {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-    },
-    RemoveFromColorGroup {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-    },
-    DuplicateTab {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-    },
-    MoveTabToNewWindow {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-    },
-    MoveTabToGroup {
-        slot_id: SlotId,
-        target_group_id: WorkspaceNodeId,
-    },
-    TogglePinTab {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-    },
-    SplitTabRight {
-        slot_id: SlotId,
-        group_id: WorkspaceNodeId,
-    },
-    SplitTabDown {
-        slot_id: SlotId,
-        group_id: WorkspaceNodeId,
-    },
-    MoveToNestedWorkbench {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-    },
-    CloseTab {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-    },
-    CloseOtherTabs {
-        group_id: WorkspaceNodeId,
-        anchor_slot_id: SlotId,
-    },
-    CloseTabsToRight {
-        group_id: WorkspaceNodeId,
-        anchor_slot_id: SlotId,
-    },
-    NewTabAtGroupEnd {
-        group_id: WorkspaceNodeId,
-    },
-    ReopenClosedTab,
-    ToggleVerticalTabs,
-    ToggleVerticalStripPinned,
-    HostExtension {
-        action_id: String,
-        ctx: TabContextMenuContext,
-    },
-    OpenColorGroupEditor {
-        group_id: WorkspaceNodeId,
-        color_group_id: ColorGroupId,
-        anchor_key: u64,
-        anchor_pos: Vec2,
-    },
-    NewTabInColorGroup {
-        group_id: WorkspaceNodeId,
-        color_group_id: ColorGroupId,
-    },
-    ToggleColorGroupCollapsed {
-        group_id: WorkspaceNodeId,
-        color_group_id: ColorGroupId,
-    },
-    UngroupColorGroup {
-        group_id: WorkspaceNodeId,
-        color_group_id: ColorGroupId,
-    },
-    MoveColorGroupToNewWindow {
-        group_id: WorkspaceNodeId,
-        color_group_id: ColorGroupId,
-    },
-    CloseAllTabsInColorGroup {
-        group_id: WorkspaceNodeId,
-        color_group_id: ColorGroupId,
-    },
-}
-
-/// 右键上下文菜单的目标实体类型。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ContextMenuTarget {
-    Tab {
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-    },
-    ColorGroupHeader {
-        group_id: WorkspaceNodeId,
-        color_group_id: ColorGroupId,
-    },
-    TabStrip {
-        group_id: WorkspaceNodeId,
-    },
-}
-
-/// 右键上下文菜单构建产物：展示条目与路径动作映射表。
-type ShellContextMenuSpec = (Vec<MenuItem>, FxHashMap<Vec<usize>, ShellContextAction>);
-
-/// 工作区外壳当前打开的右键菜单状态。
-#[derive(Clone, Debug)]
-struct ActiveShellContextMenu {
-    state: ContextMenuState,
-    target: ContextMenuTarget,
-    anchor_key: u64,
-    anchor_pos: Vec2,
-    effective_key: Option<u64>,
-    actions: FxHashMap<Vec<usize>, ShellContextAction>,
 }
 
 /// 色彩组标题头「重命名与配色」轻量气泡状态。
@@ -719,8 +595,8 @@ pub struct WorkspaceWindowShell {
     rendered_depth_tokens: FxHashMap<WorkspaceNodeId, NestedFrameMetrics>,
     /// 受控 `SplitPane` 松手提交队列（线程安全轻量槽，在 `handle_event` / `render` 同步提交事务）。
     pending_split_commits: Arc<Mutex<Vec<PendingSplitCommit>>>,
-    /// 当前打开的标准标签或色彩组右键菜单状态。
-    context_menu: Option<ActiveShellContextMenu>,
+    /// 当前打开的标准标签或色彩组右键菜单单会话控制器。
+    context_menu: ShellContextMenuSession,
     /// 当前打开的色彩组「重命名与配色」气泡编辑状态。
     color_group_editor: Option<ColorGroupEditorState>,
     /// 垂直标签栏折叠态鼠标悬停临时展开浮层激活标志。
@@ -784,7 +660,7 @@ impl WorkspaceWindowShell {
             rendered_top_insets: FxHashMap::default(),
             rendered_depth_tokens: FxHashMap::default(),
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
-            context_menu: None,
+            context_menu: ShellContextMenuSession::new(),
             color_group_editor: None,
             vertical_hover_flyout: false,
             vertical_resize_drag: None,
@@ -813,7 +689,7 @@ impl WorkspaceWindowShell {
     /// 查询当前是否存在打开中的右键菜单。
     #[must_use]
     pub const fn has_open_context_menu(&self) -> bool {
-        self.context_menu.is_some()
+        self.context_menu.is_open()
     }
 
     /// 查询当前是否存在打开中的色彩组编辑气泡。
@@ -930,7 +806,9 @@ impl WorkspaceWindowShell {
     /// 打开左上角「标签操作与跨空间搜索」浮层并聚焦搜索框。
     pub fn open_tab_actions_flyout(&mut self) {
         self.overflow_menu_group = None;
-        self.context_menu = None;
+        let _ = self
+            .context_menu
+            .dismiss(ContextMenuDismissReason::Replaced);
         self.color_group_editor = None;
         self.tab_actions_flyout.open_and_focus();
     }
@@ -1005,7 +883,9 @@ impl WorkspaceWindowShell {
     pub fn open_workspace_spaces_flyout(&mut self) {
         self.tab_actions_flyout.close();
         self.overflow_menu_group = None;
-        self.context_menu = None;
+        let _ = self
+            .context_menu
+            .dismiss(ContextMenuDismissReason::Replaced);
         self.color_group_editor = None;
         self.workspace_spaces_flyout.open();
     }
@@ -1069,7 +949,9 @@ impl WorkspaceWindowShell {
                 self.vertical_resize_drag = None;
                 self.vertical_insert_indicator_y = None;
                 self.overflow_menu_group = None;
-                self.context_menu = None;
+                let _ = self
+                    .context_menu
+                    .dismiss(ContextMenuDismissReason::HostGone);
                 self.color_group_editor = None;
                 Ok(None)
             }
@@ -1992,10 +1874,7 @@ impl WorkspaceWindowShell {
             }
             AppEvent::ContextMenu { node, pos } => {
                 if !self.is_underlying_interaction_blocked() {
-                    let already_open_for_node = self
-                        .context_menu
-                        .as_ref()
-                        .is_some_and(|cm| cm.anchor_key == *node);
+                    let already_open_for_node = self.context_menu.is_open_for_anchor(*node);
                     if !already_open_for_node
                         && self.open_context_menu_for_node(*node, *pos, delegate)
                     {
@@ -2006,14 +1885,12 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::ContextMenuAction { menu, path } => {
-                let matches_menu = self.context_menu.as_ref().is_some_and(|cm| {
-                    *menu == self.context_menu_key() || cm.effective_key == Some(*menu)
-                });
-                if matches_menu {
-                    if let Some(cm) = self.context_menu.take() {
-                        if let Some(action) = cm.actions.get(path).cloned() {
-                            self.execute_context_action(action, delegate, &mut outcome);
-                        }
+                if self
+                    .context_menu
+                    .matches_menu_key(*menu, self.context_menu_key())
+                {
+                    if let Some(action) = self.context_menu.activate_path(path) {
+                        self.execute_context_action(action, delegate, &mut outcome);
                     }
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -2699,7 +2576,7 @@ impl WorkspaceWindowShell {
                         has_open_popup: self.tab_actions_flyout.open
                             || self.workspace_spaces_flyout.open
                             || self.overflow_menu_group.is_some()
-                            || self.context_menu.is_some()
+                            || self.context_menu.is_open()
                             || self.color_group_editor.is_some()
                             || self.modal_active,
                         has_window_overlay: self.window_content_overlay_active,
@@ -2712,7 +2589,7 @@ impl WorkspaceWindowShell {
                             }
                             EscCancelStep::CloseTopPopup => {
                                 self.overflow_menu_group = None;
-                                self.context_menu = None;
+                                let _ = self.context_menu.dismiss(ContextMenuDismissReason::Escape);
                                 if let Some(mut editor) = self.color_group_editor.take() {
                                     let _ = editor.title_edit.cancel();
                                 }
@@ -2929,10 +2806,13 @@ impl WorkspaceWindowShell {
                         outcome.dirty |= DirtyFlags::PAINT;
                     }
                 }
-                if self.context_menu.as_ref().is_some_and(|cm| {
-                    *node == self.context_menu_key() || cm.effective_key == Some(*node)
-                }) {
-                    self.context_menu = None;
+                if self
+                    .context_menu
+                    .matches_menu_key(*node, self.context_menu_key())
+                {
+                    let _ = self
+                        .context_menu
+                        .dismiss(ContextMenuDismissReason::ClickOutside);
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
@@ -3626,23 +3506,20 @@ impl WorkspaceWindowShell {
             // ----------------------------------------------------------------
             // L5：标准标签与色彩组标题头右键上下文菜单（复用 ViewBuilder::context_menu）
             // ----------------------------------------------------------------
-            if let Some(active_cm) = self.context_menu.clone() {
-                let menu_key = self.context_menu_key();
-                let effective_key = root_ui.scoped_key(menu_key);
-                if let Some((items, actions)) = self.build_context_menu_items(
-                    active_cm.target,
-                    active_cm.anchor_key,
-                    active_cm.anchor_pos,
-                    delegate,
-                ) {
-                    if let Some(cm) = self.context_menu.as_mut() {
-                        cm.actions = actions;
-                        cm.effective_key = Some(effective_key);
-                    }
-                    let desc = MenuDesc::context_menu(Rect::new(0.0, 0.0, 248.0, 0.0), items);
-                    root_ui.context_menu(menu_key, desc, &active_cm.state);
+            if self.context_menu.is_open() {
+                if self.context_menu.is_target_valid(&self.workspace) {
+                    let menu_key = self.context_menu_key();
+                    let effective_key = root_ui.scoped_key(menu_key);
+                    self.context_menu.set_effective_key(effective_key);
+                    let desc = MenuDesc::context_menu(
+                        Rect::new(0.0, 0.0, 248.0, 0.0),
+                        self.context_menu.items().to_vec(),
+                    );
+                    root_ui.context_menu(menu_key, desc, self.context_menu.state());
                 } else {
-                    self.context_menu = None;
+                    let _ = self
+                        .context_menu
+                        .dismiss(ContextMenuDismissReason::HostGone);
                 }
             }
 
@@ -4332,7 +4209,7 @@ impl WorkspaceWindowShell {
             popup_open: self.tab_actions_flyout.open
                 || self.workspace_spaces_flyout.open
                 || self.overflow_menu_group.is_some()
-                || self.context_menu.is_some()
+                || self.context_menu.is_open()
                 || self.color_group_editor.is_some(),
             pointer_pos: self.last_pointer_pos,
             full_bar_height: full_bar_h,
@@ -4885,539 +4762,57 @@ impl WorkspaceWindowShell {
         delegate: &D,
     ) -> bool {
         let target = if let Some((group_id, slot_id)) = self.resolve_tab_card_node(hit_node) {
-            ContextMenuTarget::Tab { group_id, slot_id }
+            ShellContextMenuTarget::Tab { group_id, slot_id }
         } else if let Some((group_id, cg_id)) = self.resolve_color_group_header_node(hit_node) {
-            ContextMenuTarget::ColorGroupHeader {
+            ShellContextMenuTarget::ColorGroupHeader {
                 group_id,
                 color_group_id: cg_id,
             }
         } else if let Some(group_id) = self.resolve_tab_strip_node(hit_node) {
-            ContextMenuTarget::TabStrip { group_id }
+            ShellContextMenuTarget::TabStrip { group_id }
         } else {
             return false;
         };
-        let Some((_, actions)) = self.build_context_menu_items(target, hit_node, pos, delegate)
-        else {
-            return false;
+
+        let (can_clone, closable, tab_menu_ctx, host_actions) = match target {
+            ShellContextMenuTarget::Tab { group_id, slot_id } => {
+                let Some(menu_ctx) = build_tab_menu_context(&self.workspace, group_id, slot_id)
+                else {
+                    return false;
+                };
+                let can_clone = menu_ctx
+                    .content_id
+                    .is_some_and(|cid| delegate.can_clone(cid));
+                let closable = menu_ctx
+                    .content_id
+                    .is_none_or(|cid| delegate.tab_meta(cid).closable);
+                let host_actions = delegate.tab_context_menu_items(&menu_ctx);
+                (can_clone, closable, Some(menu_ctx), host_actions)
+            }
+            ShellContextMenuTarget::ColorGroupHeader { .. }
+            | ShellContextMenuTarget::TabStrip { .. } => (false, true, None, Vec::new()),
         };
+
+        let menu_ctx = ShellMenuContext {
+            workspace: &self.workspace,
+            target,
+            has_closed_history: !self.closed_history.is_empty(),
+            is_vertical_tabs: self.is_vertical_tabs(),
+            can_clone,
+            closable,
+            host_actions: &host_actions,
+        };
+        let items = compose_shell_context_menu(&menu_ctx);
+        if self
+            .context_menu
+            .open(pos, hit_node, target, tab_menu_ctx, items)
+            .is_none()
+        {
+            return false;
+        }
         self.overflow_menu_group = None;
         self.color_group_editor = None;
-        let mut state = ContextMenuState::new();
-        state.open_at(pos, hit_node, None);
-        self.context_menu = Some(ActiveShellContextMenu {
-            state,
-            target,
-            anchor_key: hit_node,
-            anchor_pos: pos,
-            effective_key: None,
-            actions,
-        });
         true
-    }
-
-    fn build_context_menu_items<D: WorkspaceDelegate>(
-        &self,
-        target: ContextMenuTarget,
-        anchor_key: u64,
-        anchor_pos: Vec2,
-        delegate: &D,
-    ) -> Option<ShellContextMenuSpec> {
-        match target {
-            ContextMenuTarget::Tab { group_id, slot_id } => {
-                self.build_tab_context_menu_items(group_id, slot_id, delegate)
-            }
-            ContextMenuTarget::ColorGroupHeader {
-                group_id,
-                color_group_id,
-            } => self.build_color_group_context_menu_items(
-                group_id,
-                color_group_id,
-                anchor_key,
-                anchor_pos,
-            ),
-            ContextMenuTarget::TabStrip { group_id } => {
-                self.build_tab_strip_context_menu_items(group_id)
-            }
-        }
-    }
-
-    fn build_tab_context_menu_items<D: WorkspaceDelegate>(
-        &self,
-        group_id: WorkspaceNodeId,
-        slot_id: SlotId,
-        delegate: &D,
-    ) -> Option<ShellContextMenuSpec> {
-        let group = self.workspace.root().find_group(group_id)?;
-        let slot_idx = group.slot_index(slot_id)?;
-        let slot = &group.slots[slot_idx];
-        let content_id = match slot.kind {
-            TabSlotKind::Page(cid) => Some(cid),
-            TabSlotKind::Nested(_) => None,
-        };
-        let is_nested = matches!(slot.kind, TabSlotKind::Nested(_));
-        let can_clone = content_id.is_some_and(|cid| delegate.can_clone(cid));
-        let closable = content_id.is_none_or(|cid| delegate.tab_meta(cid).closable);
-        let has_other_closable = group
-            .slots
-            .iter()
-            .enumerate()
-            .any(|(i, s)| i != slot_idx && !s.pinned);
-        let has_right_closable = group
-            .slots
-            .iter()
-            .enumerate()
-            .any(|(i, s)| i > slot_idx && !s.pinned);
-
-        let mut items = Vec::new();
-        let mut actions = FxHashMap::default();
-
-        let push_item = |items: &mut Vec<MenuItem>,
-                         actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
-                         item: MenuItem,
-                         action: Option<ShellContextAction>| {
-            let idx = items.len();
-            items.push(item);
-            if let Some(act) = action {
-                actions.insert(vec![idx], act);
-            }
-        };
-
-        // 1. 新建标签（同组内右侧/下方）
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action("New tab"),
-            Some(ShellContextAction::NewTabInGroup {
-                group_id,
-                after_slot_id: slot_id,
-            }),
-        );
-
-        // 2. Add to group 二级子菜单（已有色彩组 + New group + 已在组内时附带 Remove from group）
-        let mut group_sub_items = Vec::new();
-        let add_to_group_idx = items.len();
-        for cg in &group.color_groups {
-            let label = if cg.title.trim().is_empty() {
-                format!("Group {}", cg.id.raw())
-            } else {
-                cg.title.clone()
-            };
-            let sub_idx = group_sub_items.len();
-            group_sub_items
-                .push(MenuItem::action(label).checked(slot.color_group_id == Some(cg.id)));
-            actions.insert(
-                vec![add_to_group_idx, sub_idx],
-                ShellContextAction::AddToExistingColorGroup {
-                    group_id,
-                    slot_id,
-                    color_group_id: cg.id,
-                },
-            );
-        }
-        if !group_sub_items.is_empty() {
-            group_sub_items.push(MenuItem::separator());
-        }
-        let new_group_sub_idx = group_sub_items.len();
-        group_sub_items.push(MenuItem::action("New group"));
-        actions.insert(
-            vec![add_to_group_idx, new_group_sub_idx],
-            ShellContextAction::AddToNewColorGroup { group_id, slot_id },
-        );
-        if slot.color_group_id.is_some() {
-            let remove_sub_idx = group_sub_items.len();
-            group_sub_items.push(MenuItem::action("Remove from group"));
-            actions.insert(
-                vec![add_to_group_idx, remove_sub_idx],
-                ShellContextAction::RemoveFromColorGroup { group_id, slot_id },
-            );
-        }
-        let mut add_to_group_item = MenuItem::action("Add to group").with_submenu(group_sub_items);
-        if slot.pinned {
-            add_to_group_item = add_to_group_item.disabled();
-        }
-        items.push(add_to_group_item);
-
-        // 3. Duplicate tab（受 delegate.can_clone 控制，附 Ctrl+Shift+K 提示）
-        let mut dup_item = MenuItem::action("Duplicate tab")
-            .with_command_id(CommandId::new(builtin_commands::TAB_DUPLICATE))
-            .with_shortcut("Ctrl+Shift+K");
-        if !can_clone {
-            dup_item = dup_item.disabled();
-        }
-        push_item(
-            &mut items,
-            &mut actions,
-            dup_item,
-            Some(ShellContextAction::DuplicateTab { group_id, slot_id }),
-        );
-
-        // 4. Move tab to 二级子菜单（New window + 同窗其他分屏组）
-        let move_menu_idx = items.len();
-        let mut move_sub_items = Vec::new();
-        move_sub_items.push(MenuItem::action("New window"));
-        actions.insert(
-            vec![move_menu_idx, 0],
-            ShellContextAction::MoveTabToNewWindow { group_id, slot_id },
-        );
-        let other_groups: Vec<WorkspaceNodeId> = self
-            .workspace
-            .root()
-            .collect_group_ids()
-            .into_iter()
-            .filter(|id| *id != group_id)
-            .collect();
-        if !other_groups.is_empty() {
-            move_sub_items.push(MenuItem::separator());
-            for (pane_ord, other_gid) in other_groups.into_iter().enumerate() {
-                let sub_idx = move_sub_items.len();
-                move_sub_items.push(MenuItem::action(format!("Pane {}", pane_ord + 1)));
-                actions.insert(
-                    vec![move_menu_idx, sub_idx],
-                    ShellContextAction::MoveTabToGroup {
-                        slot_id,
-                        target_group_id: other_gid,
-                    },
-                );
-            }
-        }
-        items.push(MenuItem::action("Move tab to").with_submenu(move_sub_items));
-
-        // 5. Pin tab / Unpin tab
-        let pin_label = if slot.pinned { "Unpin tab" } else { "Pin tab" };
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action(pin_label),
-            Some(ShellContextAction::TogglePinTab { group_id, slot_id }),
-        );
-
-        items.push(MenuItem::separator());
-
-        // 6. Split right / Split down / Move to nested workbench
-        let can_split_tab = group.slots.len() > 1;
-        let mut split_right_item = MenuItem::action("Split right");
-        let mut split_down_item = MenuItem::action("Split down");
-        if !can_split_tab {
-            split_right_item = split_right_item.disabled();
-            split_down_item = split_down_item.disabled();
-        }
-        push_item(
-            &mut items,
-            &mut actions,
-            split_right_item,
-            Some(ShellContextAction::SplitTabRight { slot_id, group_id }),
-        );
-        push_item(
-            &mut items,
-            &mut actions,
-            split_down_item,
-            Some(ShellContextAction::SplitTabDown { slot_id, group_id }),
-        );
-        let mut nested_item = MenuItem::action("Move to nested workbench");
-        if !self.workspace.policy().allow_nested_workbench {
-            nested_item = nested_item.disabled();
-        }
-        push_item(
-            &mut items,
-            &mut actions,
-            nested_item,
-            Some(ShellContextAction::MoveToNestedWorkbench { group_id, slot_id }),
-        );
-
-        items.push(MenuItem::separator());
-
-        // 7. Close tab (Ctrl+W) / Close other tabs / Close tabs to right
-        let mut close_item = MenuItem::action("Close tab")
-            .with_command_id(CommandId::new(builtin_commands::TAB_CLOSE))
-            .with_shortcut("Ctrl+W");
-        if !closable {
-            close_item = close_item.disabled();
-        }
-        push_item(
-            &mut items,
-            &mut actions,
-            close_item,
-            Some(ShellContextAction::CloseTab { group_id, slot_id }),
-        );
-        let mut close_others_item = MenuItem::action("Close other tabs");
-        if !has_other_closable {
-            close_others_item = close_others_item.disabled();
-        }
-        push_item(
-            &mut items,
-            &mut actions,
-            close_others_item,
-            Some(ShellContextAction::CloseOtherTabs {
-                group_id,
-                anchor_slot_id: slot_id,
-            }),
-        );
-        let mut close_right_item = MenuItem::action("Close tabs to right");
-        if !has_right_closable {
-            close_right_item = close_right_item.disabled();
-        }
-        push_item(
-            &mut items,
-            &mut actions,
-            close_right_item,
-            Some(ShellContextAction::CloseTabsToRight {
-                group_id,
-                anchor_slot_id: slot_id,
-            }),
-        );
-
-        items.push(MenuItem::separator());
-
-        // 8. Reopen closed tab (Ctrl+Shift+T) / Toggle vertical tabs (Ctrl+Shift+,)
-        let mut reopen_item = MenuItem::action("Reopen closed tab")
-            .with_command_id(CommandId::new(builtin_commands::TAB_REOPEN_CLOSED))
-            .with_shortcut("Ctrl+Shift+T");
-        if self.closed_history.is_empty() {
-            reopen_item = reopen_item.disabled();
-        }
-        push_item(
-            &mut items,
-            &mut actions,
-            reopen_item,
-            Some(ShellContextAction::ReopenClosedTab),
-        );
-        let toggle_vertical_item = MenuItem::action("Toggle vertical tabs")
-            .with_command_id(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
-            .with_shortcut("Ctrl+Shift+,")
-            .checked(self.is_vertical_tabs());
-        push_item(
-            &mut items,
-            &mut actions,
-            toggle_vertical_item,
-            Some(ShellContextAction::ToggleVerticalTabs),
-        );
-        if self.is_vertical_tabs() {
-            let pin_vertical_item = MenuItem::action("Pin vertical tabs")
-                .checked(self.workspace.policy().vertical_strip_pinned);
-            push_item(
-                &mut items,
-                &mut actions,
-                pin_vertical_item,
-                Some(ShellContextAction::ToggleVerticalStripPinned),
-            );
-        }
-
-        // 9. 自动拼接 WorkspaceDelegate::tab_context_menu_items 宿主扩展项
-        let menu_ctx = TabContextMenuContext {
-            window_id: self.workspace.window_id(),
-            group_id,
-            slot_id,
-            content_id,
-            is_nested,
-            pinned: slot.pinned,
-        };
-        let host_actions = delegate.tab_context_menu_items(&menu_ctx);
-        if !host_actions.is_empty() {
-            if !host_actions[0].separator_before {
-                items.push(MenuItem::separator());
-            }
-            Self::append_host_menu_actions(
-                &host_actions,
-                &menu_ctx,
-                &mut Vec::new(),
-                &mut items,
-                &mut actions,
-            );
-        }
-
-        Some((items, actions))
-    }
-
-    fn append_host_menu_actions(
-        host_actions: &[WorkspaceMenuAction],
-        menu_ctx: &TabContextMenuContext,
-        prefix_path: &mut Vec<usize>,
-        out_items: &mut Vec<MenuItem>,
-        out_actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
-    ) {
-        for action in host_actions {
-            if action.separator_before && !out_items.is_empty() {
-                out_items.push(MenuItem::separator());
-            }
-            let idx = out_items.len();
-            prefix_path.push(idx);
-
-            let mut item = MenuItem::action(action.label.clone());
-            if let Some(ref shortcut) = action.shortcut {
-                item = item.with_shortcut(shortcut.clone());
-            }
-            if !action.enabled {
-                item = item.disabled();
-            }
-            if !action.children.is_empty() {
-                let mut child_items = Vec::new();
-                Self::append_host_menu_actions(
-                    &action.children,
-                    menu_ctx,
-                    prefix_path,
-                    &mut child_items,
-                    out_actions,
-                );
-                item = item.with_submenu(child_items);
-            } else {
-                out_actions.insert(
-                    prefix_path.clone(),
-                    ShellContextAction::HostExtension {
-                        action_id: action.id.clone(),
-                        ctx: *menu_ctx,
-                    },
-                );
-            }
-            out_items.push(item);
-            prefix_path.pop();
-        }
-    }
-
-    fn build_tab_strip_context_menu_items(
-        &self,
-        group_id: WorkspaceNodeId,
-    ) -> Option<ShellContextMenuSpec> {
-        let _group = self.workspace.root().find_group(group_id)?;
-        let mut items = Vec::new();
-        let mut actions = FxHashMap::default();
-
-        let push_item = |items: &mut Vec<MenuItem>,
-                         actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
-                         item: MenuItem,
-                         action: ShellContextAction| {
-            let idx = items.len();
-            items.push(item);
-            actions.insert(vec![idx], action);
-        };
-
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action("New tab"),
-            ShellContextAction::NewTabAtGroupEnd { group_id },
-        );
-
-        let mut reopen_item = MenuItem::action("Reopen closed tab")
-            .with_command_id(CommandId::new(builtin_commands::TAB_REOPEN_CLOSED))
-            .with_shortcut("Ctrl+Shift+T");
-        if self.closed_history.is_empty() {
-            reopen_item = reopen_item.disabled();
-        }
-        push_item(
-            &mut items,
-            &mut actions,
-            reopen_item,
-            ShellContextAction::ReopenClosedTab,
-        );
-
-        items.push(MenuItem::separator());
-
-        let toggle_vertical_item = MenuItem::action("Toggle vertical tabs")
-            .with_command_id(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
-            .with_shortcut("Ctrl+Shift+,")
-            .checked(self.is_vertical_tabs());
-        push_item(
-            &mut items,
-            &mut actions,
-            toggle_vertical_item,
-            ShellContextAction::ToggleVerticalTabs,
-        );
-
-        if self.is_vertical_tabs() {
-            let pin_vertical_item = MenuItem::action("Pin vertical tabs")
-                .checked(self.workspace.policy().vertical_strip_pinned);
-            push_item(
-                &mut items,
-                &mut actions,
-                pin_vertical_item,
-                ShellContextAction::ToggleVerticalStripPinned,
-            );
-        }
-
-        Some((items, actions))
-    }
-
-    fn build_color_group_context_menu_items(
-        &self,
-        group_id: WorkspaceNodeId,
-        color_group_id: ColorGroupId,
-        anchor_key: u64,
-        anchor_pos: Vec2,
-    ) -> Option<ShellContextMenuSpec> {
-        let group = self.workspace.root().find_group(group_id)?;
-        let cg = group.find_color_group(color_group_id)?;
-        let mut items = Vec::new();
-        let mut actions = FxHashMap::default();
-
-        let push_item = |items: &mut Vec<MenuItem>,
-                         actions: &mut FxHashMap<Vec<usize>, ShellContextAction>,
-                         item: MenuItem,
-                         action: ShellContextAction| {
-            let idx = items.len();
-            items.push(item);
-            actions.insert(vec![idx], action);
-        };
-
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action("Rename & recolor"),
-            ShellContextAction::OpenColorGroupEditor {
-                group_id,
-                color_group_id,
-                anchor_key,
-                anchor_pos,
-            },
-        );
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action("New tab in group"),
-            ShellContextAction::NewTabInColorGroup {
-                group_id,
-                color_group_id,
-            },
-        );
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action(if cg.collapsed { "Expand" } else { "Collapse" }),
-            ShellContextAction::ToggleColorGroupCollapsed {
-                group_id,
-                color_group_id,
-            },
-        );
-        items.push(MenuItem::separator());
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action("Ungroup"),
-            ShellContextAction::UngroupColorGroup {
-                group_id,
-                color_group_id,
-            },
-        );
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action("Move group to new window"),
-            ShellContextAction::MoveColorGroupToNewWindow {
-                group_id,
-                color_group_id,
-            },
-        );
-        items.push(MenuItem::separator());
-        push_item(
-            &mut items,
-            &mut actions,
-            MenuItem::action("Close all tabs in group").danger(true),
-            ShellContextAction::CloseAllTabsInColorGroup {
-                group_id,
-                color_group_id,
-            },
-        );
-
-        Some((items, actions))
     }
 
     fn execute_context_action<D: WorkspaceDelegate>(
@@ -5914,7 +5309,10 @@ impl WorkspaceWindowShell {
 mod tests {
     use super::*;
     use crate::Modifiers;
-    use crate::workspace_delegate::WorkspaceTabMeta;
+    use crate::shell_context_menu::resolve_shell_action;
+    use crate::workspace_delegate::{TabContextMenuContext, WorkspaceMenuAction, WorkspaceTabMeta};
+    use unbound_input::CommandId;
+    use unbound_widgets::{MenuItem, find_menu_item_by_path};
     use unbound_workspace::WorkspacePolicy;
 
     struct TestDelegate {
@@ -6027,9 +5425,26 @@ mod tests {
                 )]),
         ];
 
-        let (items, actions) = shell
-            .build_tab_context_menu_items(gid, slots[0], &delegate)
-            .expect("tab menu items");
+        let target = ShellContextMenuTarget::Tab {
+            group_id: gid,
+            slot_id: slots[0],
+        };
+        let tab_menu_ctx =
+            build_tab_menu_context(shell.workspace(), gid, slots[0]).expect("tab menu ctx");
+        let host_actions = delegate.tab_context_menu_items(&tab_menu_ctx);
+        let items = compose_shell_context_menu(&ShellMenuContext {
+            workspace: shell.workspace(),
+            target,
+            has_closed_history: !shell.closed_history().is_empty(),
+            is_vertical_tabs: shell.is_vertical_tabs(),
+            can_clone: tab_menu_ctx
+                .content_id
+                .is_some_and(|cid| delegate.can_clone(cid)),
+            closable: tab_menu_ctx
+                .content_id
+                .is_none_or(|cid| delegate.tab_meta(cid).closable),
+            host_actions: &host_actions,
+        });
 
         let dup_item = items
             .iter()
@@ -6086,9 +5501,11 @@ mod tests {
         assert!(group_sub.iter().any(|i| i.label == "Remove from group"));
 
         let host_path = find_menu_path(&items, "Inspect DOM").expect("host submenu child");
+        let host_item = find_menu_item_by_path(&items, &host_path).expect("host menu item");
+        let host_item_id = host_item.id.as_ref().expect("host menu item id");
         assert_eq!(
-            actions.get(&host_path),
-            Some(&ShellContextAction::HostExtension {
+            resolve_shell_action(host_item_id, target, 0, Vec2::ZERO, Some(tab_menu_ctx)),
+            Some(ShellContextAction::HostExtension {
                 action_id: "host.inspect.dom".to_owned(),
                 ctx: TabContextMenuContext {
                     window_id: WorkspaceWindowId::new(1),
@@ -6123,10 +5540,7 @@ mod tests {
         assert!(out.handled);
         assert!(shell.has_open_context_menu());
 
-        let (items, _) = shell
-            .build_tab_context_menu_items(gid, slots[0], &delegate)
-            .expect("tab menu");
-        let pin_path = find_menu_path(&items, "Pin tab").expect("Pin tab path");
+        let pin_path = find_menu_path(shell.context_menu.items(), "Pin tab").expect("Pin tab path");
         let act_ev = AppEvent::ContextMenuAction {
             menu: shell.context_menu_key(),
             path: pin_path,
@@ -6147,10 +5561,8 @@ mod tests {
 
         // 2. 再次右键标签 1 执行 Unpin tab
         let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
-        let (items, _) = shell
-            .build_tab_context_menu_items(gid, slots[0], &delegate)
-            .expect("tab menu");
-        let unpin_path = find_menu_path(&items, "Unpin tab").expect("Unpin tab path");
+        let unpin_path =
+            find_menu_path(shell.context_menu.items(), "Unpin tab").expect("Unpin tab path");
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
                 menu: shell.context_menu_key(),
@@ -6182,10 +5594,8 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        let (items, _) = shell
-            .build_tab_context_menu_items(gid, slots[1], &delegate)
-            .expect("tab menu");
-        let new_group_path = find_menu_path(&items, "New group").expect("New group path");
+        let new_group_path =
+            find_menu_path(shell.context_menu.items(), "New group").expect("New group path");
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
                 menu: shell.context_menu_key(),
@@ -6212,10 +5622,8 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        let (items, _) = shell
-            .build_tab_context_menu_items(gid, slots[1], &delegate)
-            .expect("tab menu");
-        let host_path = find_menu_path(&items, "Pin Note").expect("host action path");
+        let host_path =
+            find_menu_path(shell.context_menu.items(), "Pin Note").expect("host action path");
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
                 menu: shell.context_menu_key(),
@@ -6240,11 +5648,8 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        let (items, _) = shell
-            .build_tab_context_menu_items(gid, slots[1], &delegate)
-            .expect("tab menu");
-        let close_others_path =
-            find_menu_path(&items, "Close other tabs").expect("Close other tabs path");
+        let close_others_path = find_menu_path(shell.context_menu.items(), "Close other tabs")
+            .expect("Close other tabs path");
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
                 menu: shell.context_menu_key(),
@@ -6282,10 +5687,8 @@ mod tests {
         assert!(out.handled);
         assert!(shell.has_open_context_menu());
 
-        let (items, _) = shell
-            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
-            .expect("cg menu");
-        let rename_path = find_menu_path(&items, "Rename & recolor").expect("Rename & recolor");
+        let rename_path = find_menu_path(shell.context_menu.items(), "Rename & recolor")
+            .expect("Rename & recolor");
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
                 menu: shell.context_menu_key(),
@@ -6354,10 +5757,8 @@ mod tests {
 
         // 2. Collapse -> Expand -> Ungroup
         let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
-        let (items, _) = shell
-            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
-            .expect("cg menu");
-        let collapse_path = find_menu_path(&items, "Collapse").expect("Collapse");
+        let collapse_path =
+            find_menu_path(shell.context_menu.items(), "Collapse").expect("Collapse");
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
                 menu: shell.context_menu_key(),
@@ -6378,10 +5779,7 @@ mod tests {
         );
 
         let _ = shell.handle_event(&rdown, &mut ctx, &mut delegate);
-        let (items, _) = shell
-            .build_color_group_context_menu_items(gid, cg_id, header_node, Vec2::new(20.0, 20.0))
-            .expect("cg menu");
-        let ungroup_path = find_menu_path(&items, "Ungroup").expect("Ungroup");
+        let ungroup_path = find_menu_path(shell.context_menu.items(), "Ungroup").expect("Ungroup");
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
                 menu: shell.context_menu_key(),
@@ -6443,15 +5841,12 @@ mod tests {
         assert!(open_res.handled);
         assert!(shell.has_open_context_menu());
 
-        let (items, actions) = shell
-            .build_tab_strip_context_menu_items(gid)
-            .expect("strip menu items");
-        let toggle_path = actions
-            .iter()
-            .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalTabs))
-            .map(|(p, _)| p.clone())
+        let toggle_path = find_menu_path(shell.context_menu.items(), "Toggle vertical tabs")
             .expect("ToggleVerticalTabs action");
-        assert_eq!(items[toggle_path[0]].checked, Some(false));
+        assert_eq!(
+            shell.context_menu.items()[toggle_path[0]].checked,
+            Some(false)
+        );
 
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
@@ -6476,15 +5871,9 @@ mod tests {
             &mut delegate,
         );
         assert!(shell.has_open_context_menu());
-        let (v_items, v_actions) = shell
-            .build_tab_strip_context_menu_items(gid)
-            .expect("vertical strip menu items");
-        let pin_path = v_actions
-            .iter()
-            .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalStripPinned))
-            .map(|(p, _)| p.clone())
+        let pin_path = find_menu_path(shell.context_menu.items(), "Pin vertical tabs")
             .expect("ToggleVerticalStripPinned action");
-        assert_eq!(v_items[pin_path[0]].checked, Some(true));
+        assert_eq!(shell.context_menu.items()[pin_path[0]].checked, Some(true));
 
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
@@ -6508,15 +5897,12 @@ mod tests {
             &mut delegate,
         );
         assert!(shell.has_open_context_menu());
-        let (tb_items, tb_actions) = shell
-            .build_tab_strip_context_menu_items(gid)
-            .expect("titlebar strip menu items");
-        let toggle_back_path = tb_actions
-            .iter()
-            .find(|(_, a)| matches!(a, ShellContextAction::ToggleVerticalTabs))
-            .map(|(p, _)| p.clone())
+        let toggle_back_path = find_menu_path(shell.context_menu.items(), "Toggle vertical tabs")
             .expect("ToggleVerticalTabs action");
-        assert_eq!(tb_items[toggle_back_path[0]].checked, Some(true));
+        assert_eq!(
+            shell.context_menu.items()[toggle_back_path[0]].checked,
+            Some(true)
+        );
 
         let _ = shell.handle_event(
             &AppEvent::ContextMenuAction {
