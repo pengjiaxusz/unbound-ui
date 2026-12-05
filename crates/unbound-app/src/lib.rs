@@ -19035,7 +19035,6 @@ fn push_resolved_widget_output(
 }
 
 /// 解析延迟图标指令后以显式归属键将 [`WidgetOutput`] 推入 [`SceneCollector`]。
-#[expect(clippy::too_many_arguments)]
 fn push_resolved_widget_output_with_owner(
     collector: &mut SceneCollector,
     span_key: u64,
