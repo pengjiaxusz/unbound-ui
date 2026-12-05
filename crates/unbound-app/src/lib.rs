@@ -14732,12 +14732,11 @@ impl<A: Application> AppRuntime<A> {
                         .as_any()
                         .downcast_ref::<unbound_widgets::AddressBarDesc>()
                     {
-                        if addr_desc.segments.iter().any(|seg| {
-                            matches!(
-                                seg.widget_icon,
-                                unbound_widgets::WidgetIcon::ExternalTexture(_)
-                            )
-                        }) {
+                        if addr_desc
+                            .segments
+                            .iter()
+                            .any(|seg| seg.widget_icon.external_texture_slot().is_some())
+                        {
                             let mut resolved = addr_desc.clone();
                             for seg in &mut resolved.segments {
                                 seg.widget_icon =
@@ -14763,10 +14762,7 @@ impl<A: Application> AppRuntime<A> {
                         .as_any()
                         .downcast_ref::<unbound_widgets::ButtonDesc>()
                     {
-                        if matches!(
-                            btn_desc.widget_icon,
-                            unbound_widgets::WidgetIcon::ExternalTexture(_)
-                        ) {
+                        if btn_desc.widget_icon.external_texture_slot().is_some() {
                             let mut resolved = btn_desc.clone();
                             resolved.widget_icon =
                                 resolve_widget_icon(&self.asset_hub, core::mem::take(&mut resolved.widget_icon));
@@ -19053,7 +19049,7 @@ fn push_resolved_widget_output_with_owner(
     collector.push_with_owner(span_key, owner_key, output);
 }
 
-/// 将 [`unbound_widgets::WidgetIcon::ExternalTexture`] 中的逻辑句柄解析为
+/// 将 [`unbound_widgets::WidgetIcon`] 中的外部纹理逻辑句柄解析为
 /// [`crate::assets::AssetHub`] 已上传的 GPU Bindless 纹理槽位；
 /// 若句柄尚未驻留或已释放，则安全降级为 [`unbound_widgets::WidgetIcon::None`]，避免绑定无效纹理槽。
 #[must_use]
@@ -19061,16 +19057,17 @@ fn resolve_widget_icon(
     asset_hub: &crate::assets::AssetHub,
     icon: unbound_widgets::WidgetIcon,
 ) -> unbound_widgets::WidgetIcon {
-    match icon {
-        unbound_widgets::WidgetIcon::ExternalTexture(handle_raw) => asset_hub
+    if let Some(handle_raw) = icon.external_texture_slot() {
+        asset_hub
             .external_texture_slot(ExternalTextureHandle(handle_raw))
-            .map(|(slot, _, _)| unbound_widgets::WidgetIcon::ExternalTexture(u64::from(slot)))
-            .unwrap_or(unbound_widgets::WidgetIcon::None),
-        other => other,
+            .map(|(slot, _, _)| unbound_widgets::WidgetIcon::external_texture(u64::from(slot)))
+            .unwrap_or(unbound_widgets::WidgetIcon::None)
+    } else {
+        icon
     }
 }
 
-/// 递归解析菜单项及其子菜单中的 [`unbound_widgets::WidgetIcon::ExternalTexture`] 句柄。
+/// 递归解析菜单项及其子菜单中的外部纹理图标句柄。
 fn resolve_menu_item_icons(
     asset_hub: &crate::assets::AssetHub,
     items: &mut [unbound_widgets::MenuItem],

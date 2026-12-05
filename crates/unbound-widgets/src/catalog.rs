@@ -32,7 +32,7 @@ use crate::{
     DataColumnSpec, DatePickerDesc, DividerDesc, DividerTokens, DockTab, DockTokens, DockTree,
     DrawerDesc, DrawerSide, DrawerState, EmptyStateDesc, FileDropDesc, FileDropState, FormDesc,
     FormField, FormFieldDesc, GenericDataTableDesc, GenericDataTableState, GizmoDesc,
-    GradientEditorState, GraphNodeDesc, GraphWire, HoverCardDesc, IconDesc, ImageAssetResolver,
+    GradientEditorState, GraphNodeDesc, GraphWire, HoverCardDesc, ImageAssetResolver,
     ImageDesc, LoadingOverlayDesc, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens, MenuDesc,
     MenuItem, MenuState, MinimapDesc, MinimapItem, MinimapState, ModalDesc, NaiveDate,
     NinePatchDesc, NodeGraphState, NumberInputDesc, NumberInputState, PIVOT_HEIGHT,
@@ -1535,13 +1535,6 @@ where
             let resolver = ProbeImageResolver;
             let asset_out = crate::image::emit_image_with_assets(node, &desc, state, &resolver);
             merge_output(&mut out, asset_out);
-            let icon_desc = IconDesc::new(
-                Rect::new(o.x + 8.0, o.y + 8.0, 16.0, 16.0),
-                7,
-                Token::PRIMARY,
-            );
-            let icon_out = crate::image::emit_icon(node, &icon_desc, state);
-            merge_output(&mut out, icon_out);
             // 当无外部纹理图集绑定时，绘制矢量预览占位图以便展厅可见
             out.primitives.push(crate::primitive::outlined(
                 img_r,

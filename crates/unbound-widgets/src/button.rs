@@ -31,7 +31,6 @@ use unbound_theme::Token;
 use unbound_world::{NodeId, UiWorld};
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::image::IconDesc;
 use crate::primitive::focus_ring;
 use crate::shell::{push_widget_icon_command, WidgetIcon};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
@@ -227,11 +226,9 @@ pub struct ButtonDesc {
     pub variant: ButtonVariant,
     /// 标准尺寸（28 / 36 / 44 px）。
     pub size: ButtonSize,
-    /// 绘制在标签旁的图标。
-    pub icon: Option<IconDesc>,
     /// 绘制在标签旁的内置 Fluent 图标（统一经共享图标图集按物理像素光栅化）。
     pub shell_icon: Option<FluentIcon>,
-    /// 统一图标槽（支持内置矢量与外部彩色纹理，优先于 `shell_icon` 与 `icon`）。
+    /// 统一图标槽（支持内置矢量与外部彩色纹理，优先于 `shell_icon`）。
     pub widget_icon: WidgetIcon,
     /// 将图标绘制在标签之后而非之前。
     pub icon_trailing: bool,
@@ -278,7 +275,6 @@ impl ButtonDesc {
             z: 703,
             variant: ButtonVariant::default(),
             size: ButtonSize::default(),
-            icon: None,
             shell_icon: None,
             widget_icon: WidgetIcon::None,
             icon_trailing: false,
@@ -548,13 +544,6 @@ impl ButtonDesc {
         self
     }
 
-    /// 在标签旁附加图标的同款按钮。
-    #[must_use]
-    pub fn with_icon(mut self, icon: IconDesc) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
     /// 在标签旁附加内置 Fluent 图标（[`FluentIcon`]）的同款按钮。
     #[must_use]
     pub fn with_shell_icon(mut self, icon: FluentIcon) -> Self {
@@ -774,7 +763,7 @@ pub fn emit_button_with_tokens(
     let effective_icon = desc.effective_widget_icon();
     let has_widget_icon = effective_icon != WidgetIcon::None;
     let mut primitives = Vec::with_capacity(8 + label.len());
-    let mut payloads = Vec::with_capacity(label.len() + usize::from(desc.icon.is_some()));
+    let mut payloads = Vec::with_capacity(label.len());
     let mut icons = Vec::with_capacity(
         usize::from(has_widget_icon) + usize::from(desc.dropdown_chevron),
     );
@@ -836,28 +825,18 @@ pub fn emit_button_with_tokens(
     let shell_gap = if has_label { BUTTON_CONTENT_GAP } else { 0.0 };
     let leading_shell_icon = has_widget_icon && !desc.icon_trailing;
     let trailing_shell_icon = has_widget_icon && desc.icon_trailing;
-    let leading_icon = !leading_shell_icon && desc.icon.is_some() && !desc.icon_trailing;
-    let trailing_icon = !trailing_shell_icon && desc.icon.is_some() && desc.icon_trailing;
 
     let mut content_width = ink.map_or(0.0, |bounds| bounds.width());
     if desc.loading {
         content_width += BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
     } else if leading_shell_icon {
         content_width += BUTTON_SHELL_ICON_SIZE + shell_gap;
-    } else if leading_icon {
-        content_width += desc.font_size + BUTTON_CONTENT_GAP;
     }
     if trailing_shell_icon {
         content_width += BUTTON_SHELL_ICON_SIZE + shell_gap;
-    } else if trailing_icon {
-        content_width += desc.font_size + BUTTON_CONTENT_GAP;
     }
-    let has_preceding_content = desc.loading
-        || leading_shell_icon
-        || leading_icon
-        || has_label
-        || trailing_shell_icon
-        || trailing_icon;
+    let has_preceding_content =
+        desc.loading || leading_shell_icon || has_label || trailing_shell_icon;
     let chevron_gap = if has_preceding_content {
         BUTTON_DROPDOWN_CHEVRON_GAP
     } else {
@@ -898,19 +877,6 @@ pub fn emit_button_with_tokens(
             &mut icons,
         );
         cursor += BUTTON_SHELL_ICON_SIZE + shell_gap;
-    } else if leading_icon {
-        if let Some(icon) = &desc.icon {
-            icon_at(
-                icon,
-                cursor,
-                rect.center().y,
-                desc.font_size,
-                z,
-                &mut primitives,
-                &mut payloads,
-            );
-            cursor += desc.font_size + BUTTON_CONTENT_GAP;
-        }
     }
 
     // 标签：与按钮同 `z`，稍后通过 `SubElement::Content` 绘制。
@@ -974,19 +940,6 @@ pub fn emit_button_with_tokens(
             &mut icons,
         );
         cursor += shell_gap + BUTTON_SHELL_ICON_SIZE;
-    } else if trailing_icon {
-        if let Some(icon) = &desc.icon {
-            icon_at(
-                icon,
-                cursor + BUTTON_CONTENT_GAP,
-                rect.center().y,
-                desc.font_size,
-                z,
-                &mut primitives,
-                &mut payloads,
-            );
-            cursor += BUTTON_CONTENT_GAP + desc.font_size;
-        }
     }
 
     if desc.dropdown_chevron {
@@ -1112,44 +1065,6 @@ pub fn emit_button_with_tokens(
         focusable: !blocked,
         ..Default::default()
     }
-}
-
-/// 发射单个图标图元，锚定于 `left` 并垂直居中。
-#[allow(clippy::too_many_arguments)]
-fn icon_at(
-    icon: &IconDesc,
-    left: f32,
-    center_y: f32,
-    side: f32,
-    z: u16,
-    primitives: &mut Vec<GpuPrimitiveInstance>,
-    payloads: &mut Vec<GpuPayload>,
-) {
-    let icon_rect = Rect::new(left, center_y - side * 0.5, side, side);
-    let payload_idx = payloads.len() as u32;
-    payloads.push(GpuPayload {
-        p0: [0.0, 0.0],
-        p1: [1.0, 1.0],
-        p2: [0.0, 0.0],
-        line_width: 0.0,
-        extra: 0,
-        flags: 0,
-        _reserved: [0; 3],
-    });
-    let mut primitive = instance(
-        icon_rect,
-        [0.0; 4],
-        icon.tint,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::Image,
-        SubElement::Content,
-        z,
-    );
-    primitive.border_token_or_tex = icon.texture_layer;
-    primitive.extra_payload_idx = payload_idx;
-    primitives.push(primitive);
 }
 
 /// 将单个统一图标（[`WidgetIcon`]）以延迟绘制指令形式锚定于 `left` 并垂直居中。

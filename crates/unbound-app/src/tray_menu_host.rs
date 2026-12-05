@@ -231,9 +231,7 @@ fn estimate_text_width(text: &str, ascii_advance: f32, wide_advance: f32) -> f32
 fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
     let has_icon_col = items.iter().any(|item| {
         !item.separator
-            && (item.widget_icon != WidgetIcon::None
-                || item.checked.is_some()
-                || item.icon.is_some())
+            && (item.widget_icon != WidgetIcon::None || item.checked.is_some())
     });
     let base_horizontal = MENU_PANEL_PADDING * 2.0
         + 24.0

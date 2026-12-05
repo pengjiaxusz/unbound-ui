@@ -2552,8 +2552,8 @@ mod tests {
 
     #[test]
     fn tree_row_icon_alias_uses_token_none_and_disabled_opacity_for_external_texture() {
-        let icon: TreeRowIcon = WidgetIcon::ExternalTexture(88);
-        assert_eq!(icon, TreeRowIcon::ExternalTexture(88));
+        let icon: TreeRowIcon = WidgetIcon::external_texture(88);
+        assert_eq!(icon, TreeRowIcon::external_texture(88));
 
         let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 140.0))
             .with_density(TreeViewDensity::Compact);

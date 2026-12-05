@@ -19,7 +19,6 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::icon_renderer::IconDrawCommand;
-use crate::image::IconDesc;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::OverlayEntry;
 use crate::primitive::{glyphs, instance, surface};
@@ -198,7 +197,6 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
     let has_icon_col = items.iter().any(|item| {
         !item.separator
             && (item.widget_icon != WidgetIcon::None
-                || item.icon.is_some()
                 || item.checked.is_some())
     });
     let base_horizontal = MENU_PANEL_PADDING * 2.0
@@ -345,8 +343,6 @@ pub struct MenuItem {
     pub selected: bool,
     /// 该行是否为危险操作项（使用 `Token::ERROR` 前景色）。
     pub danger: bool,
-    /// 前置图标（若有）。
-    pub icon: Option<IconDesc>,
     /// 统一前置图标槽（支持内置矢量与外部彩色纹理）。
     pub widget_icon: WidgetIcon,
     /// 可勾选行的勾选状态（`Some` 表示可勾选）。
@@ -379,7 +375,6 @@ impl MenuItem {
             separator: false,
             selected: false,
             danger: false,
-            icon: None,
             widget_icon: WidgetIcon::None,
             checked: None,
             is_switch: false,
@@ -404,7 +399,6 @@ impl MenuItem {
             separator: false,
             selected: false,
             danger: false,
-            icon: None,
             widget_icon: WidgetIcon::None,
             checked: Some(checked),
             is_switch: true,
@@ -434,7 +428,6 @@ impl MenuItem {
             separator: false,
             selected: false,
             danger: false,
-            icon: None,
             widget_icon: WidgetIcon::None,
             checked: None,
             is_switch: false,
@@ -459,7 +452,6 @@ impl MenuItem {
             separator: true,
             selected: false,
             danger: false,
-            icon: None,
             widget_icon: WidgetIcon::None,
             checked: None,
             is_switch: false,
@@ -566,13 +558,6 @@ impl MenuItem {
                 item.sync_shortcut(registry, overrides);
             }
         }
-    }
-
-    /// 附加前置图标。
-    #[must_use]
-    pub fn with_icon(mut self, icon: IconDesc) -> Self {
-        self.icon = Some(icon);
-        self
     }
 
     /// 附加统一前置图标（支持内置矢量或外部彩色纹理）。
@@ -883,7 +868,6 @@ impl MenuDesc {
         self.items.iter().any(|item| {
             !item.separator
                 && (item.widget_icon != WidgetIcon::None
-                    || item.icon.is_some()
                     || item.checked.is_some())
         })
     }
@@ -1813,10 +1797,10 @@ mod tests {
         let desc = MenuDesc::new(
             Rect::new(100.0, 100.0, 220.0, 120.0),
             vec![
-                MenuItem::action("Open").with_widget_icon(WidgetIcon::ExternalTexture(61)),
+                MenuItem::action("Open").with_widget_icon(WidgetIcon::external_texture(61)),
                 MenuItem::action("Disabled")
                     .disabled()
-                    .with_widget_icon(WidgetIcon::ExternalTexture(62)),
+                    .with_widget_icon(WidgetIcon::external_texture(62)),
             ],
         );
         let idle = MenuState::new();
@@ -1898,7 +1882,7 @@ mod tests {
     fn emit_menu_with_rows_renders_win11_elements_sub_hits_and_constant_count() {
         let items = vec![
             MenuItem::action("Open")
-                .with_widget_icon(WidgetIcon::ExternalTexture(71))
+                .with_widget_icon(WidgetIcon::external_texture(71))
                 .with_shortcut("Ctrl+O"),
             MenuItem::separator(),
             MenuItem::action("Disabled")

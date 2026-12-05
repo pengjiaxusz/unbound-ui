@@ -854,7 +854,7 @@ impl UiWidget for ButtonDesc {
             0.0
         };
         let chevron_extra = if self.dropdown_chevron {
-            if self.label.is_empty() && !has_widget_icon && self.icon.is_none() {
+            if self.label.is_empty() && !has_widget_icon {
                 crate::button::BUTTON_DROPDOWN_CHEVRON_SIZE
             } else {
                 crate::button::BUTTON_DROPDOWN_CHEVRON_SIZE
@@ -887,8 +887,7 @@ impl UiWidget for ButtonDesc {
             crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
         } else if has_widget_icon {
             crate::button::BUTTON_SHELL_ICON_SIZE + crate::button::BUTTON_CONTENT_GAP
-        } else if desc.icon.is_some() {
-            desc.font_size + crate::button::BUTTON_CONTENT_GAP
+
         } else {
             0.0
         };

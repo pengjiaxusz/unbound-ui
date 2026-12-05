@@ -169,11 +169,11 @@ pub use icon_renderer::{
     emit_icon_source, emit_icon_source_with_shaper, snap_icon_rect_to_physical_pixels,
 };
 pub use shell::{
-    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIcon, ShellIconDesc,
-    WidgetIcon, emit_brand_badge, emit_duotone_preset_primitives, emit_feature_card,
-    emit_hero_backdrop, emit_icon_button, emit_shell_icon_primitives, emit_widget_icon_primitives,
+    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIconDesc,
+    WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
     push_widget_icon_command,
 };
+pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
     emit_checkerboard, emit_gradient_surface,
@@ -1136,9 +1136,9 @@ pub use hover_card::{
     emit_hover_card,
 };
 pub use image::{
-    ExternalTextureFilter, IconDesc, ImageAssetResolver, ImageChannelMask, ImageDesc, ImageFit,
-    ImageSource, ImageWidget, NinePatchDesc, ObjectFit, ResolvedImage, emit_icon, emit_image,
-    emit_image_with_assets, emit_nine_patch, fit_image,
+    ExternalTextureFilter, ImageAssetResolver, ImageChannelMask, ImageDesc, ImageFit, ImageSource,
+    ImageWidget, NinePatchDesc, ObjectFit, ResolvedImage, emit_image, emit_image_with_assets,
+    emit_nine_patch, fit_image,
 };
 pub use marquee::{
     DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP, FLUENT_MARQUEE_CORNER_RADIUS_DP,
