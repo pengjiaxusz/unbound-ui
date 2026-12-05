@@ -1178,7 +1178,6 @@ mod tests {
         assert_eq!(output.payloads[0].p1, [0.5, 0.25]);
     }
 
-    }
 
     #[test]
     fn image_channel_mask_and_enable_alpha_encode_into_payload_flags() {
