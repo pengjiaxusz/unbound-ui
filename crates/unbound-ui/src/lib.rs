@@ -11,10 +11,11 @@
 
 pub mod app;
 pub mod canvas;
-pub mod icon;
 pub mod navigation;
-pub mod splash;
 pub mod text;
+
+pub use unbound_app::icon;
+pub use unbound_app::splash;
 
 pub use app::{
     AppConfig, AppContext, BackdropPreference, DEFAULT_TITLE_BAR_HEIGHT, ThemePreference,
@@ -22,7 +23,6 @@ pub use app::{
     run_app,
 };
 pub use canvas::UiCanvas;
-pub use icon::AppIcon;
 pub use navigation::{
     NAVIGATION_VIEW_SETTINGS_ID, NavigationShell, NavigationViewBackButtonVisible,
     NavigationViewDesc, NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon,
@@ -30,11 +30,12 @@ pub use navigation::{
     NavigationViewLayout, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
     NavigationViewState,
 };
-pub use splash::{
+pub use text::TextSystem;
+pub use unbound_app::icon::AppIcon;
+pub use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
     StartupHandle,
 };
-pub use text::TextSystem;
 
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
