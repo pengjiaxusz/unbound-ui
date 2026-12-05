@@ -1359,7 +1359,10 @@ mod tests {
                 lifecycle.should_skip_frame_for_throttle(&pacer),
                 (false, true)
             );
-            assert_eq!(lifecycle.should_skip_frame_for_throttle(&pacer), (false, false));
+            assert_eq!(
+                lifecycle.should_skip_frame_for_throttle(&pacer),
+                (false, false)
+            );
         }
         assert!(!was_suspended);
         assert!(frame_dropped);
