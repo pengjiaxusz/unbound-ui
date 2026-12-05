@@ -424,4 +424,43 @@ mod tests {
         assert_eq!(canvas.primitives[0].clip_idx, 1);
         assert_eq!(icon_atlas.stats().rasterizations, 1);
     }
+
+    #[test]
+    fn canvas_icon_and_widget_publish_pending_uploads_to_shared_atlas_without_private_atlas() {
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.25);
+            canvas.icon(
+                Rect::new(8.0, 8.0, 16.0, 16.0),
+                &IconSource::fluent(unbound_icons::FluentIcon::Refresh),
+                Token::TEXT_PRIMARY,
+            );
+
+            let mut output = WidgetOutput::default();
+            output.icons.push(unbound_widgets::IconDrawCommand::centered(
+                IconSource::fluent(unbound_icons::FluentIcon::Search),
+                Rect::new(32.0, 8.0, 24.0, 24.0),
+                16.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(1),
+            ));
+            canvas.widget(output);
+
+            assert_eq!(canvas.primitives.len(), 2);
+        }
+
+        // 调用方共享 `IconAtlas` 必须收到两枚图标的待上传切片，杜绝私有图集静默丢弃。
+        let uploads = icon_atlas.take_pending_uploads();
+        assert!(
+            uploads.len() >= 2,
+            "shared IconAtlas must receive pending uploads from both UiCanvas::icon and UiCanvas::widget (got {})",
+            uploads.len()
+        );
+        assert!(
+            uploads.iter().all(|u| !u.data.is_empty()),
+            "every pending icon upload must carry non-empty rasterized pixel data"
+        );
+    }
 }

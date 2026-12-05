@@ -2564,7 +2564,10 @@ mod tests {
         };
         let tokens = TreeViewTokens::navigation_pane();
 
-        let normal = emit_tree_row_with_icon(
+        let mut atlas = unbound_icons::IconAtlas::new();
+        atlas.begin_frame(1);
+
+        let mut normal = emit_tree_row_with_icon(
             &desc,
             &row,
             icon.clone(),
@@ -2573,6 +2576,16 @@ mod tests {
             &[],
             tokens,
         );
+        assert!(
+            normal
+                .icons
+                .iter()
+                .any(|cmd| cmd.source == IconSource::external_texture(88) && !cmd.options.disabled),
+            "normal tree row must emit deferred external texture IconDrawCommand"
+        );
+        crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0)
+            .resolve_widget_output(&mut normal);
+        assert!(normal.icons.is_empty());
         let img = normal
             .primitives
             .iter()
@@ -2582,7 +2595,7 @@ mod tests {
         assert_eq!(img.border_token_or_tex, 88);
         assert!((img.opacity() - 1.0).abs() < 0.01);
 
-        let disabled = emit_tree_row_with_icon(
+        let mut disabled = emit_tree_row_with_icon(
             &desc,
             &row,
             icon,
@@ -2594,6 +2607,16 @@ mod tests {
             &[],
             tokens,
         );
+        assert!(
+            disabled
+                .icons
+                .iter()
+                .any(|cmd| cmd.source == IconSource::external_texture(88) && cmd.options.disabled),
+            "disabled tree row must emit deferred external texture IconDrawCommand with disabled=true"
+        );
+        crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0)
+            .resolve_widget_output(&mut disabled);
+        assert!(disabled.icons.is_empty());
         let disabled_img = disabled
             .primitives
             .iter()

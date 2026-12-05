@@ -8,6 +8,7 @@ use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
 use unbound_icons::IconAtlas;
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
+use unbound_theme::Token;
 use unbound_widgets::button::{
     BUTTON_CONTENT_GAP, BUTTON_SHELL_ICON_SIZE, ButtonDesc, ButtonVariant, emit_button,
 };
@@ -85,35 +86,37 @@ fn content_glyph_primitives(output: &WidgetOutput) -> Vec<&GpuPrimitiveInstance>
         .collect()
 }
 
-fn states() -> [ControlState; 5] {
-    [
-        ControlState::default(),
-        ControlState {
-            phase: PointerPhase::Hovered,
-            ..ControlState::default()
-        },
-        ControlState {
-            phase: PointerPhase::Pressed,
-            ..ControlState::default()
-        },
-        ControlState {
-            focused: true,
-            ..ControlState::default()
-        },
-        ControlState {
-            disabled: true,
-            ..ControlState::default()
-        },
-    ]
+fn all_24_states() -> Vec<ControlState> {
+    let mut out = Vec::with_capacity(24);
+    for phase in [
+        PointerPhase::Idle,
+        PointerPhase::Hovered,
+        PointerPhase::Pressed,
+    ] {
+        for focused in [false, true] {
+            for disabled in [false, true] {
+                for selected in [false, true] {
+                    out.push(ControlState {
+                        phase,
+                        focused,
+                        disabled,
+                        selected,
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc, expected_icon: FluentIcon) {
     let tokens = desc.tokens();
     let mut expected_count: Option<usize> = None;
     let mut atlas = IconAtlas::new();
+    atlas.begin_frame(1);
     let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
 
-    for state in states() {
+    for state in all_24_states() {
         let mut glyphs = sample_glyphs();
         let mut output = emit_button(1, desc, state, &mut glyphs);
 
@@ -123,14 +126,15 @@ fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc, expected_icon: F
             "button with FluentIcon must emit exactly 1 deferred icon command"
         );
         assert_eq!(output.icons[0].source, IconSource::fluent(expected_icon));
+        assert_eq!(output.icons[0].options.disabled, state.disabled);
 
-        let expected_fg_token = if state.disabled {
+        let expected_cmd_token = if state.disabled {
             tokens.label_disabled
         } else {
             tokens.label
         };
         assert_eq!(
-            output.icons[0].options.color, expected_fg_token,
+            output.icons[0].options.color, expected_cmd_token,
             "deferred icon command must use the button's state foreground token"
         );
 
@@ -142,13 +146,14 @@ fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc, expected_icon: F
         let prim_count_before_resolve = output.primitives.len();
 
         icon_ctx.resolve_widget_output(&mut output);
+        assert!(output.icons.is_empty());
 
         match expected_count {
             None => expected_count = Some(output.primitives.len()),
             Some(expected) => assert_eq!(
                 output.primitives.len(),
                 expected,
-                "button primitive count must stay constant across states (state={state:?})"
+                "button primitive count must stay constant across all 24 states (state={state:?})"
             ),
         }
 
@@ -159,16 +164,23 @@ fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc, expected_icon: F
             "FluentIcon must resolve to 1 physical-pixel Glyph primitive"
         );
         let icon_prim = &resolved_icons[0];
+        assert_eq!(icon_prim.prim_type(), PrimType::Glyph);
         let icon_r = prim_rect(icon_prim);
         assert!(
             contains_rect(desc.rect, icon_r),
             "icon primitive {icon_r:?} must fall inside button rect {:?}",
             desc.rect
         );
+        // 单色图标在禁用态下经 `IconRenderOptions::effective_color()` 统一衰减为 `Token::TEXT_DISABLED`。
+        let expected_resolved_token = if state.disabled {
+            Token::TEXT_DISABLED
+        } else {
+            tokens.label
+        };
         assert_eq!(
             icon_prim.fill_token_or_uv as u16,
-            expected_fg_token.raw(),
-            "icon primitive must use the button's state foreground token"
+            expected_resolved_token.raw(),
+            "resolved icon primitive must use effective foreground token (state={state:?})"
         );
 
         for glyph_prim in &output.primitives[..prim_count_before_resolve] {

@@ -3950,9 +3950,16 @@ mod tests {
             raster_scale: 1.0,
         };
 
-        let emitted = emit_navigation_view(202, &desc, ControlState::default(), &state, &mut ctx);
+        let mut emitted = emit_navigation_view(202, &desc, ControlState::default(), &state, &mut ctx);
 
-        for target_id in [1_u64, 2_u64, NAVIGATION_VIEW_SETTINGS_ID] {
+        let expected_fallbacks = [
+            (1_u64, FluentIcon::Home),
+            (2_u64, FluentIcon::Chart),
+            (NAVIGATION_VIEW_SETTINGS_ID, FluentIcon::Settings),
+        ];
+
+        // 解析前：符号字体禁用时应走统一图标管线发射延迟 `IconDrawCommand`，且图标槽位无豆腐块字形。
+        for (target_id, expected_icon) in expected_fallbacks {
             let row = emitted
                 .layout
                 .rows
@@ -3962,23 +3969,25 @@ mod tests {
             let icon_x = row.rect.origin.x + 12.0;
             let icon_rect = Rect::new(icon_x - 1.0, row.rect.origin.y + 4.0, 18.0, 28.0);
 
-            let vector_count = emitted
+            let fallback_cmd = emitted
                 .output
-                .primitives
+                .icons
                 .iter()
-                .filter(|p| {
-                    matches!(p.prim_type(), PrimType::RoundedRect | PrimType::Curve)
-                        && p.local_pos[0] >= icon_rect.origin.x
-                        && p.local_pos[0] <= icon_rect.max().x
-                        && p.local_pos[1] >= icon_rect.origin.y
-                        && p.local_pos[1] <= icon_rect.max().y
-                        && p.size[0] <= 18.0
-                        && p.size[1] <= 18.0
-                })
-                .count();
-            assert!(
-                vector_count > 0,
-                "row {target_id} must fall back to vector primitives when symbol font is disabled"
+                .find(|cmd| icon_rect.contains_point(cmd.rect.center()))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "row {target_id} must emit deferred fallback IconDrawCommand when symbol font is disabled"
+                    )
+                });
+            assert_eq!(
+                fallback_cmd.source,
+                IconSource::fluent(expected_icon),
+                "row {target_id} fallback icon source mismatch"
+            );
+            assert_eq!(
+                fallback_cmd.options.size,
+                Some(16.0),
+                "row {target_id} fallback icon must lock 16px optical size"
             );
 
             let icon_glyph_count = emitted
@@ -3995,8 +4004,55 @@ mod tests {
                 .count();
             assert_eq!(
                 icon_glyph_count, 0,
-                "row {target_id} must not emit tofu glyphs in icon slot when vector fallback matches"
+                "row {target_id} must not emit tofu glyphs in icon slot before icon resolution"
             );
+        }
+
+        // 经统一 `IconEmitContext` 解析到共享 `IconAtlas` 后，每个回退图标槽位应产出 1 枚 R8 `PrimType::Glyph`。
+        let mut atlas = unbound_icons::IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut icon_ctx = crate::icon_renderer::IconEmitContext::new(&mut atlas, 1.0);
+        icon_ctx.resolve_widget_output(&mut emitted.output);
+        assert!(
+            emitted.output.icons.is_empty(),
+            "all deferred navigation icons must be drained after resolution"
+        );
+
+        let r8_layers = unbound_icons::ICON_R8_BASE_LAYER
+            ..(unbound_icons::ICON_R8_BASE_LAYER + unbound_icons::ICON_R8_MAX_PAGES);
+        for (target_id, _) in expected_fallbacks {
+            let row = emitted
+                .layout
+                .rows
+                .iter()
+                .find(|r| r.item_id() == Some(target_id))
+                .expect("expected nav row to exist");
+            let icon_x = row.rect.origin.x + 12.0;
+            let icon_rect = Rect::new(icon_x - 1.0, row.rect.origin.y + 4.0, 18.0, 28.0);
+
+            let resolved: Vec<_> = emitted
+                .output
+                .primitives
+                .iter()
+                .filter(|p| {
+                    p.prim_type() == PrimType::Glyph
+                        && icon_rect.contains_point(Vec2::new(
+                            p.local_pos[0] + p.size[0] * 0.5,
+                            p.local_pos[1] + p.size[1] * 0.5,
+                        ))
+                })
+                .collect();
+            assert_eq!(
+                resolved.len(),
+                1,
+                "row {target_id} must resolve to exactly 1 R8 Glyph primitive"
+            );
+            assert!(
+                r8_layers.contains(&resolved[0].border_token_or_tex),
+                "row {target_id} resolved icon must sample from R8 icon atlas layer"
+            );
+            assert!((resolved[0].size[0] - 16.0).abs() < 0.5);
+            assert!((resolved[0].size[1] - 16.0).abs() < 0.5);
         }
     }
 

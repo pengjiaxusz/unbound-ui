@@ -9,6 +9,7 @@
 //! 6. 复合水平组件窄宽防重叠：`CommandBarFlyout`、`MenuBar`、`ShortcutBar` 在窄宽下无越界或重叠。
 
 use unbound_gpu::data::PrimType;
+use unbound_icons::{ICON_R8_BASE_LAYER, ICON_R8_MAX_PAGES, IconAtlas};
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_widgets::address_bar::{
@@ -22,7 +23,9 @@ use unbound_widgets::navigation_view::{
 };
 use unbound_widgets::pivot::{PIVOT_HEIGHT, PivotDesc};
 use unbound_widgets::shortcut_bar::{ShortcutBarDesc, ShortcutEntry, emit_shortcut_bar};
-use unbound_widgets::{ControlState, FluentIcon, TextCtx, UiWidget, WidgetInputEvent};
+use unbound_widgets::{
+    ControlState, FluentIcon, IconEmitContext, IconSource, TextCtx, UiWidget, WidgetInputEvent,
+};
 
 /// 剥离 Rust 单行注释与块注释，返回当前行剩余的代码片段（用于静态门禁扫描）。
 fn strip_rust_comments(line: &str, in_block_comment: &mut bool) -> String {
@@ -238,7 +241,7 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
 
 #[test]
 fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
-    // 1. 刷新图标必须采用开口圆弧曲线（PrimType::Curve），禁止遗留闭合描边圆环（PrimType::RoundedRect）。
+    // 1. 刷新图标必须通过统一图标管线发射 16px `FluentIcon::Refresh` 延迟指令，禁止遗留闭合描边圆环（PrimType::RoundedRect）。
     let desc = AddressBarDesc::new(
         Rect::new(0.0, 0.0, 480.0, 36.0),
         vec!["Users".to_owned(), "Documents".to_owned()],
@@ -250,7 +253,7 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
     let refresh_r = layout
         .refresh_rect
         .expect("refresh button rect must exist when show_refresh is true");
-    let out = emit_address_bar(
+    let mut out = emit_address_bar(
         10,
         &desc,
         &AddressBarState::new(),
@@ -258,7 +261,6 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
         &[],
     );
 
-    let mut curve_count = 0usize;
     let mut legacy_closed_ring_found = false;
     for prim in &out.primitives {
         let prim_rect = Rect::new(
@@ -267,25 +269,18 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
             prim.size[0],
             prim.size[1],
         );
-        let center = prim_rect.center();
-        if !refresh_r.contains_point(center) {
+        if !refresh_r.contains_point(prim_rect.center()) {
             continue;
         }
-        match prim.prim_type() {
-            PrimType::Curve => {
-                curve_count += 1;
+        if prim.prim_type() == PrimType::RoundedRect {
+            // 跳过按钮背景表面本身，检测内部遗留的 11x11 闭合描边圆环。
+            let is_inner_ring = prim.size[0] < refresh_r.width() - 1.0
+                && prim.size[1] < refresh_r.height() - 1.0
+                && prim.border_width() > 0.0
+                && prim.radii()[0] >= 4.0;
+            if is_inner_ring {
+                legacy_closed_ring_found = true;
             }
-            PrimType::RoundedRect => {
-                // 跳过按钮背景表面本身，检测内部遗留的 11x11 闭合描边圆环。
-                let is_inner_ring = prim.size[0] < refresh_r.width() - 1.0
-                    && prim.size[1] < refresh_r.height() - 1.0
-                    && prim.border_width() > 0.0
-                    && prim.radii()[0] >= 4.0;
-                if is_inner_ring {
-                    legacy_closed_ring_found = true;
-                }
-            }
-            _ => {}
         }
     }
 
@@ -293,9 +288,71 @@ fn address_bar_refresh_icon_uses_open_arc_and_narrow_root_icon_stays_inside() {
         !legacy_closed_ring_found,
         "AddressBar refresh icon must not emit a legacy closed RoundedRect ring"
     );
+
+    let refresh_cmds: Vec<_> = out
+        .icons
+        .iter()
+        .filter(|cmd| refresh_r.contains_point(cmd.rect.center()))
+        .collect();
+    assert_eq!(
+        refresh_cmds.len(),
+        1,
+        "AddressBar refresh slot must emit exactly 1 deferred IconDrawCommand"
+    );
+    assert_eq!(
+        refresh_cmds[0].source,
+        IconSource::fluent(FluentIcon::Refresh)
+    );
+    assert_eq!(
+        refresh_cmds[0].options.size,
+        Some(16.0),
+        "AddressBar refresh icon must lock 16px optical size"
+    );
+
+    // 经 `IconEmitContext::resolve_widget_output` 解析到真实 `IconAtlas` 后，验证 R8 Glyph 图元尺寸与居中对齐。
+    let mut atlas = IconAtlas::new();
+    atlas.begin_frame(1);
+    IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+    assert!(out.icons.is_empty());
+
+    let r8_layers = ICON_R8_BASE_LAYER..(ICON_R8_BASE_LAYER + ICON_R8_MAX_PAGES);
+    let refresh_glyphs: Vec<_> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::Glyph
+                && refresh_r.contains_point(
+                    Rect::new(p.local_pos[0], p.local_pos[1], p.size[0], p.size[1]).center(),
+                )
+        })
+        .collect();
+    assert_eq!(
+        refresh_glyphs.len(),
+        1,
+        "AddressBar refresh icon must resolve to exactly 1 R8 Glyph primitive"
+    );
+    let refresh_prim = refresh_glyphs[0];
     assert!(
-        curve_count >= 3,
-        "AddressBar refresh icon must emit open-arc curve segments plus arrowhead (found {curve_count} curves)"
+        r8_layers.contains(&refresh_prim.border_token_or_tex),
+        "AddressBar refresh icon must sample from R8 icon atlas layer"
+    );
+    assert!(
+        (refresh_prim.size[0] - 16.0).abs() < 0.5 && (refresh_prim.size[1] - 16.0).abs() < 0.5,
+        "AddressBar refresh icon size must remain ~16x16 logical px (got {:?})",
+        refresh_prim.size
+    );
+    let resolved_center = Rect::new(
+        refresh_prim.local_pos[0],
+        refresh_prim.local_pos[1],
+        refresh_prim.size[0],
+        refresh_prim.size[1],
+    )
+    .center();
+    assert!(
+        (resolved_center.x - refresh_r.center().x).abs() <= 0.51
+            && (resolved_center.y - refresh_r.center().y).abs() <= 0.51,
+        "AddressBar refresh icon must stay centered in refresh_r (got {resolved_center:?}, expected {:?})",
+        refresh_r.center()
     );
 
     // 2. 极窄宽度下 `root_icon_rect` 不得溢出 `address_rect`。
