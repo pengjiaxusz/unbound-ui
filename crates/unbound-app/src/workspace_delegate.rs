@@ -7,7 +7,8 @@
 //!   `on_lifecycle_event`、右键菜单扩展以及拖拽反馈胶囊定制均提供开箱即用的默认实现。
 
 use unbound_abi::Edges;
-use unbound_widgets::{DragFeedbackHudSpec, ShellIcon, WidgetIcon};
+use unbound_icons::FluentIcon;
+use unbound_widgets::{DragFeedbackHudSpec, WidgetIcon};
 use unbound_workspace::{
     ActiveDragKind, BeforeCloseContext, BeforeCloseHook, CloneProvider, CloseDecision,
     ClosedTabCapturePolicy, ClosedTabPayload, ContentId, NodeId as WorkspaceNodeId, SlotId,
@@ -22,7 +23,7 @@ pub struct WorkspaceTabMeta {
     /// 标签显示标题。
     pub title: String,
     /// 可选内置矢量图标。
-    pub icon: Option<ShellIcon>,
+    pub icon: Option<FluentIcon>,
     /// 统一图标槽（支持矢量与外部纹理，优先于 `icon`）。
     pub widget_icon: WidgetIcon,
     /// 是否允许关闭该标签（为 `false` 时隐藏 `×` 关闭钮）。
@@ -52,7 +53,7 @@ impl WorkspaceTabMeta {
 
     /// 设置标签内置矢量图标。
     #[must_use]
-    pub const fn with_icon(mut self, icon: ShellIcon) -> Self {
+    pub const fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
         self
     }

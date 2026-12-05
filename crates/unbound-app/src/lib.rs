@@ -7747,7 +7747,7 @@ impl<'a> ViewBuilder<'a> {
     /// - 除末尾活跃段外，所有父级段均为可点击交互区，节点键由
     ///   [`win11_breadcrumb_segment_key`] 确定性派生；静息态为 `Token::TEXT_SECONDARY`，
     ///   悬停/按下高亮为 `Token::TEXT_PRIMARY`；
-    /// - 段间绘制清晰的 16px `ShellIcon::ChevronRight` 矢量分隔符；
+    /// - 段间绘制清晰的 16px `FluentIcon::ChevronRight` 矢量分隔符；
     /// - 末尾活跃段使用 `Token::TEXT_PRIMARY` 28px SemiBold 且不可点击。
     pub fn win11_breadcrumb_header(
         &mut self,
@@ -7817,7 +7817,7 @@ impl<'a> ViewBuilder<'a> {
                     ui.shell_icon(
                         mix_key(raw_key, 0xb2ea_5e90 ^ (idx as u64)),
                         unbound_widgets::ShellIconDesc::new(
-                            unbound_widgets::ShellIcon::ChevronRight,
+                            unbound_icons::FluentIcon::ChevronRight,
                         )
                         .size(16.0)
                         .color(unbound_theme::Token::TEXT_SECONDARY),
@@ -7836,7 +7836,7 @@ impl<'a> ViewBuilder<'a> {
     pub fn win11_nav_sidebar_item(
         &mut self,
         key: impl KeyDiscriminator,
-        icon: Option<unbound_widgets::ShellIcon>,
+        icon: Option<unbound_icons::FluentIcon>,
         label: &str,
         selected: bool,
     ) -> NodeId {
@@ -7943,12 +7943,12 @@ impl<'a> ViewBuilder<'a> {
     /// - 外观采用 `Token::CARD_BG` + `1px Token::CARD_BORDER` + `4px` 圆角 + `16px/12px` 内边距；
     ///   悬停切换为 `Token::HOVER`，按下切换为 `Token::PRESSED`；
     /// - 左侧可选 16px 图标，中间 14px 主标题与 12px `TEXT_SECONDARY` 副标题均支持单行自动省略不溢出，
-    ///   右侧承载可选次要提示文本与 12px `ShellIcon::ChevronRight` 矢量箭头；
+    ///   右侧承载可选次要提示文本与 12px `FluentIcon::ChevronRight` 矢量箭头；
     /// - 点击通过 `AppEvent::Click { node, .. }` 精准命中 `key`。
     pub fn win11_drill_in_card(
         &mut self,
         key: impl KeyDiscriminator,
-        icon: Option<unbound_widgets::ShellIcon>,
+        icon: Option<unbound_icons::FluentIcon>,
         title: &str,
         subtitle: &str,
         trailing_hint: Option<&str>,
@@ -8046,7 +8046,7 @@ impl<'a> ViewBuilder<'a> {
                 }
                 right.shell_icon(
                     mix_key(raw_key, 0xd211_c4e7),
-                    unbound_widgets::ShellIconDesc::new(unbound_widgets::ShellIcon::ChevronRight)
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::ChevronRight)
                         .size(12.0)
                         .color(unbound_theme::Token::TEXT_SECONDARY),
                 );
@@ -20379,9 +20379,10 @@ mod tests {
     #[test]
     fn widget_icon_external_textures_resolve_across_widgets_and_fallback_when_uncommitted() {
         use unbound_gpu::data::PrimType;
+        use unbound_icons::FluentIcon;
         use unbound_widgets::{
             AddressBarDesc, AddressBarState, ContextMenuState, MenuDesc, MenuItem, PathSegment,
-            ShellIcon, TabItem, TabsDesc, TreeViewDesc, TreeViewState, WidgetIcon,
+            TabItem, TabsDesc, TreeViewDesc, TreeViewState, WidgetIcon,
         };
         use unbound_world::TreeRow;
 
@@ -20402,10 +20403,10 @@ mod tests {
             fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
                 let ready_icon = self
                     .ready_handle
-                    .map_or(WidgetIcon::None, |h| WidgetIcon::ExternalTexture(h.0));
+                    .map_or(WidgetIcon::None, |h| WidgetIcon::external_texture(h.0));
                 let pending_icon = self
                     .pending_handle
-                    .map_or(WidgetIcon::None, |h| WidgetIcon::ExternalTexture(h.0));
+                    .map_or(WidgetIcon::None, |h| WidgetIcon::external_texture(h.0));
 
                 v.column(1, |col| {
                     col.tree_view(
@@ -20419,7 +20420,8 @@ mod tests {
                             Rect::new(0.0, 0.0, 420.0, 32.0),
                             "C:\\Work",
                             vec![
-                                PathSegment::new("C:", "C:\\").with_widget_icon(ready_icon),
+                                PathSegment::new("C:", "C:\\")
+                                    .with_widget_icon(ready_icon.clone()),
                                 PathSegment::new("Work", "C:\\Work"),
                             ],
                         ),
@@ -20428,20 +20430,20 @@ mod tests {
                     col.button(
                         12,
                         ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "ReadyBtn")
-                            .with_widget_icon(ready_icon),
+                            .with_widget_icon(ready_icon.clone()),
                     );
                     col.button(
                         13,
                         ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "PendingBtn")
-                            .with_widget_icon(pending_icon),
+                            .with_widget_icon(pending_icon.clone()),
                     );
                     col.tabs(
                         14,
                         TabsDesc::new(Rect::new(0.0, 0.0, 360.0, 40.0), &[]).with_items(vec![
-                            TabItem::new(101, "ReadyTab").with_widget_icon(ready_icon),
+                            TabItem::new(101, "ReadyTab").with_widget_icon(ready_icon.clone()),
                             TabItem::new(102, "PendingTab")
-                                .with_icon(ShellIcon::Folder)
-                                .with_widget_icon(pending_icon),
+                                .with_icon(FluentIcon::Folder)
+                                .with_widget_icon(pending_icon.clone()),
                         ]),
                     );
                     col.context_menu(
@@ -20486,16 +20488,16 @@ mod tests {
 
         // 校验辅助函数本身：已提交返回 GPU 槽位，未提交退化为 None，矢量与 None 原样透传
         assert_eq!(
-            resolve_widget_icon(rt.asset_hub(), WidgetIcon::ExternalTexture(ready_h.0)),
-            WidgetIcon::ExternalTexture(63)
+            resolve_widget_icon(rt.asset_hub(), WidgetIcon::external_texture(ready_h.0)),
+            WidgetIcon::external_texture(63)
         );
         assert_eq!(
-            resolve_widget_icon(rt.asset_hub(), WidgetIcon::ExternalTexture(pending_h.0)),
+            resolve_widget_icon(rt.asset_hub(), WidgetIcon::external_texture(pending_h.0)),
             WidgetIcon::None
         );
         assert_eq!(
-            resolve_widget_icon(rt.asset_hub(), WidgetIcon::Vector(ShellIcon::Folder)),
-            WidgetIcon::Vector(ShellIcon::Folder)
+            resolve_widget_icon(rt.asset_hub(), WidgetIcon::fluent(FluentIcon::Folder)),
+            WidgetIcon::fluent(FluentIcon::Folder)
         );
 
         {
@@ -20503,8 +20505,8 @@ mod tests {
             a.ready_handle = Some(ready_h);
             a.pending_handle = Some(pending_h);
             let mut ts = a.tree_state.borrow_mut();
-            ts.set_row_icon(501, WidgetIcon::ExternalTexture(ready_h.0));
-            ts.set_row_icon(502, WidgetIcon::ExternalTexture(pending_h.0));
+            ts.set_row_icon(501, WidgetIcon::external_texture(ready_h.0));
+            ts.set_row_icon(502, WidgetIcon::external_texture(pending_h.0));
         }
         rt.invalidate();
         let _ = rt.frame(0.0);
@@ -20797,7 +20799,7 @@ mod tests {
                 );
                 let icon = self
                     .ext_handle
-                    .map_or(WidgetIcon::None, |h| WidgetIcon::ExternalTexture(h.0));
+                    .map_or(WidgetIcon::None, |h| WidgetIcon::external_texture(h.0));
                 let desc = MenuDesc::context_menu(
                     Rect::new(0.0, 0.0, 220.0, 0.0),
                     vec![
@@ -24917,7 +24919,8 @@ mod tests {
     }
     #[test]
     fn floating_acrylic_islands_elevate_children_above_split_z_without_blocking_scroll() {
-        use unbound_widgets::{OverlayEntry, ShellIcon, ShellIconDesc, SliderDesc, SwitchDesc};
+        use unbound_icons::FluentIcon;
+        use unbound_widgets::{OverlayEntry, ShellIconDesc, SliderDesc, SwitchDesc, WidgetIcon};
 
         const BG_BTN: u64 = 71_001;
         const SCROLL_KEY: u64 = 71_002;
@@ -24988,11 +24991,12 @@ mod tests {
                             |row| {
                                 row.shell_icon(
                                     ROW_ICON,
-                                    ShellIconDesc::new(ShellIcon::DragHandle).size(14.0),
+                                    ShellIconDesc::new(FluentIcon::DragHandle).size(14.0),
                                 );
                                 row.button(
                                     ROW_BTN,
-                                    ButtonDesc::label("Place").with_shell_icon(ShellIcon::Pictures),
+                                    ButtonDesc::label("Place")
+                                        .with_widget_icon(WidgetIcon::fluent(FluentIcon::Pictures)),
                                 );
                                 row.switch(ROW_SWITCH, SwitchDesc::new(Rect::ZERO, "Grid"));
                                 row.slider(
@@ -25013,11 +25017,12 @@ mod tests {
                             |col| {
                                 col.shell_icon(
                                     COL_ICON,
-                                    ShellIconDesc::new(ShellIcon::Layers).size(16.0),
+                                    ShellIconDesc::new(FluentIcon::Layers).size(16.0),
                                 );
                                 col.button(
                                     COL_BTN,
-                                    ButtonDesc::label("").with_shell_icon(ShellIcon::Save),
+                                    ButtonDesc::label("")
+                                        .with_widget_icon(WidgetIcon::fluent(FluentIcon::Save)),
                                 );
                             },
                         );
