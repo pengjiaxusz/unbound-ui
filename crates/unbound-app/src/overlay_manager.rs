@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_input::{FocusCause, FocusManager};
 use unbound_math::Vec2;
 use unbound_widgets::overlay::{
-    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayLayerKind, OverlayStack,
+    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayKind, OverlayLayerKind, OverlayStack,
 };
 
 /// 协调已打开的覆盖层、确定性 [`OverlayHub`] 退栈表、模态焦点陷阱与焦点恢复。
@@ -19,6 +19,7 @@ pub struct OverlayManager {
     return_focus: Vec<(u64, Option<u64>)>,
     dismissed: FxHashSet<u64>,
     declarative: FxHashSet<u64>,
+    newly_declared: FxHashSet<u64>,
 }
 
 impl OverlayManager {
@@ -85,7 +86,11 @@ impl OverlayManager {
     /// 当后续帧不再声明该浮层时，`sync_declared_overlays` 会自动将其从浮层栈与 `OverlayHub` 中移除，
     /// 避免残留幽灵浮层导致再次点击触发按钮时被误判为外部点击。
     pub fn open_declared(&mut self, entry: OverlayEntry, focus: &mut FocusManager) -> u64 {
-        self.declarative.insert(entry.node);
+        let node = entry.node;
+        let is_first_declared = self.declarative.insert(node);
+        if is_first_declared && !self.stack.contains(node) {
+            self.newly_declared.insert(node);
+        }
         self.open(entry, focus)
     }
 
@@ -98,7 +103,10 @@ impl OverlayManager {
     ) -> u64 {
         let node = entry.node;
         let layer_kind = OverlayLayerKind::from(entry.kind);
-        self.declarative.insert(node);
+        let is_first_declared = self.declarative.insert(node);
+        if is_first_declared && !self.stack.contains(node) {
+            self.newly_declared.insert(node);
+        }
         self.dismissed.remove(&node);
         let prev = focus.focused();
         if !self.stack.contains(node) {
@@ -137,6 +145,7 @@ impl OverlayManager {
         if !closed_stack && !closed_hub {
             return false;
         }
+        self.newly_declared.remove(&node);
         self.dismissed.insert(node);
         if closed_stack {
             self.restore_and_sync(node, focus);
@@ -293,6 +302,7 @@ impl OverlayManager {
         let mut removed = 0usize;
         for node in stale_declared {
             self.declarative.remove(&node);
+            self.newly_declared.remove(&node);
             let closed_stack = self.stack.close(node);
             let closed_hub = self.hub.unregister(node);
             if closed_stack || closed_hub {
@@ -303,16 +313,29 @@ impl OverlayManager {
         if removed > 0 {
             self.sync_focus_trap(focus);
         }
-        removed
-            + self.prune_anchors(
-                |anchor| {
-                    seen_keys.contains(&anchor)
-                        || hit_owners
-                            .get(&anchor)
-                            .is_some_and(|owner| seen_keys.contains(owner))
-                },
-                focus,
-            )
+        let anchor_alive = |anchor: u64| {
+            seen_keys.contains(&anchor)
+                || hit_owners
+                    .get(&anchor)
+                    .is_some_and(|owner| seen_keys.contains(owner))
+        };
+        for entry in self.stack.entries() {
+            if entry.kind != OverlayKind::Popover || !self.newly_declared.contains(&entry.node) {
+                continue;
+            }
+            let Some(anchor) = entry.anchor else {
+                continue;
+            };
+            if !anchor_alive(anchor) {
+                tracing::warn!(
+                    node = entry.node,
+                    anchor,
+                    "popover declared with unmounted anchor key; pruned on initial frame"
+                );
+            }
+        }
+        self.newly_declared.clear();
+        removed + self.prune_anchors(anchor_alive, focus)
     }
 
     fn restore_and_sync(&mut self, closed: u64, focus: &mut FocusManager) {
@@ -416,5 +439,129 @@ mod tests {
         assert_eq!(manager.handle_escape(&mut focus), None);
         assert!(manager.hub().contains(INFO_PANEL));
         assert!(manager.hub().contains(INSPECTOR_HUD));
+    }
+
+    struct WarnCounter {
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl tracing::Subscriber for WarnCounter {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::WARN
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                self.count
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn sync_declared_overlays_warns_when_newly_declared_popover_has_unmounted_anchor() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const POPOVER_KEY: u64 = 3001;
+        const UNMOUNTED_ANCHOR: u64 = 9999;
+
+        let warn_count = Arc::new(AtomicUsize::new(0));
+        let subscriber = WarnCounter {
+            count: Arc::clone(&warn_count),
+        };
+
+        tracing::subscriber::with_default(subscriber, || {
+            let mut manager = OverlayManager::new();
+            let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+            let bounds = Rect::new(16.0, 24.0, 200.0, 140.0);
+
+            let mut declared = FxHashSet::default();
+            declared.insert(POPOVER_KEY);
+            let seen_keys = FxHashSet::default();
+            let hit_owners = FxHashMap::default();
+
+            // First frame: newly declared popover with unmounted anchor is pruned and emits one warning.
+            manager.open_declared(
+                OverlayEntry::popover(POPOVER_KEY, UNMOUNTED_ANCHOR, bounds),
+                &mut focus,
+            );
+            let pruned =
+                manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+            assert_eq!(pruned, 1);
+            assert_eq!(warn_count.load(Ordering::Relaxed), 1);
+            assert!(!manager.stack().contains(POPOVER_KEY));
+
+            // Subsequent frame: repeated declaration still prunes without spamming extra warnings.
+            manager.open_declared(
+                OverlayEntry::popover(POPOVER_KEY, UNMOUNTED_ANCHOR, bounds),
+                &mut focus,
+            );
+            let pruned_again =
+                manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+            assert_eq!(pruned_again, 1);
+            assert_eq!(warn_count.load(Ordering::Relaxed), 1);
+        });
+    }
+
+    #[test]
+    fn sync_declared_overlays_does_not_warn_when_existing_popover_owner_disappears() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const POPOVER_KEY: u64 = 3002;
+        const ANCHOR_KEY: u64 = 4002;
+
+        let warn_count = Arc::new(AtomicUsize::new(0));
+        let subscriber = WarnCounter {
+            count: Arc::clone(&warn_count),
+        };
+
+        tracing::subscriber::with_default(subscriber, || {
+            let mut manager = OverlayManager::new();
+            let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+            let bounds = Rect::new(16.0, 24.0, 200.0, 140.0);
+
+            let mut declared = FxHashSet::default();
+            declared.insert(POPOVER_KEY);
+            let mut seen_keys = FxHashSet::default();
+            seen_keys.insert(ANCHOR_KEY);
+            let hit_owners = FxHashMap::default();
+
+            // First frame: anchor is mounted, so popover stays open with zero warnings.
+            manager.open_declared(
+                OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
+                &mut focus,
+            );
+            let pruned =
+                manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+            assert_eq!(pruned, 0);
+            assert_eq!(warn_count.load(Ordering::Relaxed), 0);
+            assert!(manager.stack().contains(POPOVER_KEY));
+
+            // Second frame: anchor unmounts, so existing popover is pruned cleanly without warnings.
+            seen_keys.remove(&ANCHOR_KEY);
+            manager.open_declared(
+                OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
+                &mut focus,
+            );
+            let pruned =
+                manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+            assert_eq!(pruned, 1);
+            assert_eq!(warn_count.load(Ordering::Relaxed), 0);
+            assert!(!manager.stack().contains(POPOVER_KEY));
+        });
     }
 }
