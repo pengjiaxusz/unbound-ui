@@ -7,15 +7,16 @@
 //! 3. 模态焦点陷阱（`Tab` 循环严格锁在弹窗作用域内）、2/3 按钮与可选底部勾选槽位、`Esc` 开关控制；
 //! 4. `modal` 在桌面与窄视口（360×480 / 320×300）下的居中钳制（`viewport - 32px`）与关闭按钮布局。
 
-use unbound_abi::{Dim, Edges, RawNodeDesc};
+use unbound_abi::{Dim, Edges, RawNodeDesc, ZBand};
 use unbound_app::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogSeverity, AlertFocus, AppContext, AppEvent,
     AppKey, AppRuntime, Application, ConfirmTone, DIALOG_VIEWPORT_INSET, DirtyFlags, EventOutcome,
-    ModalSizePreset, Modifiers, StandardAlertDialog, StandardModal, ViewBuilder, wrap_text_lines,
+    ModalPlacement, ModalSizePreset, Modifiers, StandardAlertDialog, StandardModal, ViewBuilder,
+    wrap_text_lines,
 };
 use unbound_gpu::data::PrimType;
 use unbound_input::PointerButton;
-use unbound_math::Vec2;
+use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine, TextStyle};
 use unbound_widgets::TextCtx;
 use unbound_widgets::button::{ButtonDesc, ButtonVariant};
@@ -851,4 +852,304 @@ fn modal_scrim_dismissible_real_click_delivers_declared_scrim_key() {
 
     assert_eq!(rt.state().scrim_clicked, 1);
     assert!(!rt.state().open);
+}
+
+// ============================================================================
+// StandardModal ZBand::Modal 深化契约、双层嵌套递增与 ModalPlacement 几何测试
+// ============================================================================
+
+#[test]
+fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay() {
+    const CONTENT_OVERLAY_KEY: u64 = 0x7550_0001;
+    const CONTENT_OVERLAY_TEXT_KEY: u64 = 0x7550_0002;
+    const MODAL_ROOT_KEY: u64 = 0x7550_0010;
+    const MODAL_CARD_KEY: u64 = 0x7550_0011;
+    const MODAL_BODY_KEY: u64 = 0x7550_0012;
+
+    struct HighZOverlayModalApp;
+
+    impl Application for HighZOverlayModalApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 1. 高 Z 序内容覆盖层（z_index = 1800，位于 ZBand::WindowOverlay 高位）。
+            let overlay_desc = RawNodeDesc::container()
+                .column()
+                .absolute()
+                .bounds(24.0, 24.0, 420.0, 320.0)
+                .z_index(1800)
+                .portal_root()
+                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()));
+            ui.container(CONTENT_OVERLAY_KEY, overlay_desc, |ov| {
+                ov.text_primary(CONTENT_OVERLAY_TEXT_KEY, "High Z Content Overlay", 14.0, 600);
+            });
+
+            // 2. 标准通用模态框（必须完整落入 ZBand::Modal >= 50_000，严格高于内容覆盖层）。
+            let modal = StandardModal::new(MODAL_ROOT_KEY, ModalSizePreset::Md)
+                .card_key(MODAL_CARD_KEY)
+                .title("Modal Above Content Overlay");
+            ui.modal(modal, |body| {
+                body.text_wrapped(MODAL_BODY_KEY, "Modal body text", 14.0, 400);
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(HighZOverlayModalApp, Vec2::new(960.0, 640.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let card_rect = rt
+        .widget_rect(MODAL_CARD_KEY)
+        .expect("standard modal card must lay out");
+
+    let content_overlay_max_z = rt
+        .scene()
+        .primitives
+        .iter()
+        .map(|p| p.depth_u16())
+        .filter(|&z| (1800..ZBand::POPUP_BASE).contains(&z))
+        .max()
+        .expect("high-z content overlay must emit primitives in 1800..POPUP_BASE");
+
+    let modal_min_z = rt
+        .scene()
+        .primitives
+        .iter()
+        .map(|p| p.depth_u16())
+        .filter(|&z| z >= ZBand::MODAL_BASE)
+        .min()
+        .expect("standard modal must emit primitives in ZBand::Modal");
+
+    assert!(
+        modal_min_z >= ZBand::MODAL_BASE && modal_min_z > content_overlay_max_z,
+        "modal min z ({modal_min_z}) must be >= MODAL_BASE and strictly > content overlay max z ({content_overlay_max_z})"
+    );
+
+    // 验证卡片内所有高于 Popup 的图元全部落入 ZBand::Modal，不发生层带泄漏。
+    let mut modal_card_prim_count = 0usize;
+    for prim in &rt.scene().primitives {
+        let within_card = prim.local_pos[0] >= card_rect.origin.x - 0.5
+            && prim.local_pos[0] + prim.size[0] <= card_rect.max().x + 0.5
+            && prim.local_pos[1] >= card_rect.origin.y - 0.5
+            && prim.local_pos[1] + prim.size[1] <= card_rect.max().y + 0.5;
+        if within_card && prim.depth_u16() >= ZBand::POPUP_BASE {
+            modal_card_prim_count += 1;
+            assert!(
+                prim.depth_u16() >= ZBand::MODAL_BASE,
+                "modal card primitive z ({}) leaked below ZBand::MODAL_BASE",
+                prim.depth_u16()
+            );
+        }
+    }
+    assert!(
+        modal_card_prim_count > 0,
+        "standard modal card must emit primitives within its laid-out rect"
+    );
+}
+
+#[test]
+fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
+    const MODAL_1_KEY: u64 = 0x7550_0100;
+    const MODAL_1_CARD_KEY: u64 = 0x7550_0101;
+    const MODAL_1_BODY_KEY: u64 = 0x7550_0102;
+    const MODAL_2_KEY: u64 = 0x7550_0200;
+    const MODAL_2_CARD_KEY: u64 = 0x7550_0201;
+    const MODAL_2_BODY_KEY: u64 = 0x7550_0202;
+
+    struct NestedModalsApp;
+
+    impl Application for NestedModalsApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 第一层模态框贴左、第二层模态框贴右，确保两层卡片坐标互不重叠，便于精准核验各层 Z 序与落点。
+            let first = StandardModal::new(MODAL_1_KEY, ModalSizePreset::Sm)
+                .card_key(MODAL_1_CARD_KEY)
+                .custom_size(280.0, 220.0)
+                .placement(ModalPlacement::DockedLeft { margin: 20.0 })
+                .title("Primary Modal");
+            ui.modal(first, |body| {
+                body.text_primary(MODAL_1_BODY_KEY, "Layer 1", 14.0, 500);
+            });
+
+            let second = StandardModal::new(MODAL_2_KEY, ModalSizePreset::Sm)
+                .card_key(MODAL_2_CARD_KEY)
+                .custom_size(280.0, 220.0)
+                .docked_right(20.0)
+                .title("Nested Modal");
+            ui.modal(second, |body| {
+                body.text_primary(MODAL_2_BODY_KEY, "Layer 2", 14.0, 500);
+            });
+        }
+    }
+
+    let vp = Vec2::new(960.0, 640.0);
+    let mut rt = AppRuntime::new(NestedModalsApp, vp);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let card1 = rt
+        .widget_rect(MODAL_1_CARD_KEY)
+        .expect("first modal card must lay out");
+    let card2 = rt
+        .widget_rect(MODAL_2_CARD_KEY)
+        .expect("second modal card must lay out");
+
+    // 验证非居中定位的渲染坐标与 resolve_card_rect 完全一致。
+    let expected_card1 = StandardModal::new(MODAL_1_KEY, ModalSizePreset::Sm)
+        .custom_size(280.0, 220.0)
+        .placement(ModalPlacement::DockedLeft { margin: 20.0 })
+        .resolve_card_rect(vp);
+    let expected_card2 = StandardModal::new(MODAL_2_KEY, ModalSizePreset::Sm)
+        .custom_size(280.0, 220.0)
+        .docked_right(20.0)
+        .resolve_card_rect(vp);
+    assert!((card1.origin.x - expected_card1.origin.x).abs() <= 0.5);
+    assert!((card1.origin.y - expected_card1.origin.y).abs() <= 0.5);
+    assert!((card2.origin.x - expected_card2.origin.x).abs() <= 0.5);
+    assert!((card2.origin.y - expected_card2.origin.y).abs() <= 0.5);
+
+    let collect_card_z = |card: Rect| -> Vec<u16> {
+        rt.scene()
+            .primitives
+            .iter()
+            .filter(|prim| {
+                prim.depth_u16() >= ZBand::MODAL_BASE
+                    && prim.local_pos[0] >= card.origin.x - 0.5
+                    && prim.local_pos[0] + prim.size[0] <= card.max().x + 0.5
+                    && prim.local_pos[1] >= card.origin.y - 0.5
+                    && prim.local_pos[1] + prim.size[1] <= card.max().y + 0.5
+            })
+            .map(|prim| prim.depth_u16())
+            .collect()
+    };
+
+    let layer1_zs = collect_card_z(card1);
+    let layer2_zs = collect_card_z(card2);
+    let layer1_min = *layer1_zs
+        .iter()
+        .min()
+        .expect("first modal card must emit modal-band primitives");
+    let layer1_max = *layer1_zs
+        .iter()
+        .max()
+        .expect("first modal card must emit modal-band primitives");
+    let layer2_min = *layer2_zs
+        .iter()
+        .min()
+        .expect("second modal card must emit modal-band primitives");
+
+    assert!(
+        layer1_min >= ZBand::MODAL_BASE && layer1_max < ZBand::MODAL_BASE + 1000,
+        "first modal layer z range [{layer1_min}, {layer1_max}] must stay in first modal slot"
+    );
+    assert!(
+        layer2_min >= ZBand::MODAL_BASE + 1000 && layer2_min > layer1_max,
+        "second modal min z ({layer2_min}) must be >= MODAL_BASE + 1000 and strictly > first modal max z ({layer1_max})"
+    );
+}
+
+#[test]
+fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
+    let vp = Vec2::new(1000.0, 700.0);
+
+    // 1. DockedRight：贴靠右边缘并垂直居中。
+    let right_16 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(320.0, 260.0)
+        .docked_right(16.0)
+        .resolve_card_rect(vp);
+    assert!((right_16.origin.x - (1000.0 - 320.0 - 16.0)).abs() <= 0.5);
+    assert!((right_16.origin.y - (700.0 - 260.0) * 0.5).abs() <= 0.5);
+    assert!((right_16.width() - 320.0).abs() <= 0.5);
+    assert!((right_16.height() - 260.0).abs() <= 0.5);
+
+    // DockedRight 负 margin 与零 margin 均安全钳制，不越出右边缘。
+    let right_neg = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(320.0, 260.0)
+        .docked_right(-24.0)
+        .resolve_card_rect(vp);
+    assert!((right_neg.origin.x - (1000.0 - 320.0)).abs() <= 0.5);
+    assert!(right_neg.max().x <= vp.x + 0.5);
+
+    // 2. DockedLeft：贴靠左边缘并垂直居中；超大 margin 自动钳制不越界。
+    let left_16 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(300.0, 240.0)
+        .placement(ModalPlacement::DockedLeft { margin: 16.0 })
+        .resolve_card_rect(vp);
+    assert!((left_16.origin.x - 16.0).abs() <= 0.5);
+    assert!((left_16.origin.y - (700.0 - 240.0) * 0.5).abs() <= 0.5);
+
+    let left_clamped = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(300.0, 240.0)
+        .placement(ModalPlacement::DockedLeft { margin: 900.0 })
+        .resolve_card_rect(vp);
+    assert!(left_clamped.max().x <= vp.x + 0.5);
+
+    // 3. DockedBottom：水平居中并贴靠底边缘。
+    let bottom_20 = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(400.0, 200.0)
+        .placement(ModalPlacement::DockedBottom { margin: 20.0 })
+        .resolve_card_rect(vp);
+    assert!((bottom_20.origin.x - (1000.0 - 400.0) * 0.5).abs() <= 0.5);
+    assert!((bottom_20.origin.y - (700.0 - 200.0 - 20.0)).abs() <= 0.5);
+
+    // 4. Anchored：下方空间充足时落在锚点下方左对齐。
+    let top_anchor = Rect::new(120.0, 100.0, 140.0, 36.0);
+    let below = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(320.0, 220.0)
+        .anchored(top_anchor)
+        .resolve_card_rect(vp);
+    assert!((below.origin.x - 120.0).abs() <= 0.5);
+    assert!(below.origin.y >= top_anchor.max().y);
+    assert!(below.max().y <= vp.y - 16.0 + 0.5);
+
+    // 5. Anchored：下方空间不足时自动翻转到锚点上方，且不越过安全区。
+    let bottom_anchor = Rect::new(200.0, 620.0, 140.0, 36.0);
+    let flipped = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(320.0, 220.0)
+        .anchored(bottom_anchor)
+        .resolve_card_rect(vp);
+    assert!(
+        flipped.max().y <= bottom_anchor.origin.y + 0.5,
+        "anchored modal must flip above anchor when bottom space is insufficient: {flipped:?}"
+    );
+    assert!(flipped.origin.y >= 16.0 - 0.5);
+
+    // 6. Anchored：锚点越出左右边界时严格钳制在 [16, vp - 16] 内。
+    let far_right_anchor = Rect::new(940.0, 120.0, 100.0, 32.0);
+    let clamped_right = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(320.0, 220.0)
+        .anchored(far_right_anchor)
+        .resolve_card_rect(vp);
+    assert!(clamped_right.origin.x >= 16.0 - 0.5);
+    assert!(clamped_right.max().x <= vp.x - 16.0 + 0.5);
+
+    let far_left_anchor = Rect::new(-40.0, 120.0, 80.0, 32.0);
+    let clamped_left = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm)
+        .custom_size(320.0, 220.0)
+        .anchored(far_left_anchor)
+        .resolve_card_rect(vp);
+    assert!((clamped_left.origin.x - 16.0).abs() <= 0.5);
 }

@@ -72,7 +72,12 @@ pub mod control_plane;
 pub mod crash;
 pub mod ctl;
 mod dialogs;
-pub use dialogs::*;
+pub use dialogs::{
+    AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
+    ConfirmTone, DEFAULT_ALERT_DIALOG_MAX_HEIGHT, DEFAULT_ALERT_DIALOG_WIDTH,
+    DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement, ModalSizePreset, StandardAlertDialog,
+    StandardModal, WrappedTextDesc, wrap_text_lines,
+};
 pub mod devtools_window;
 pub mod floating_host;
 pub mod form;
@@ -6225,18 +6230,28 @@ impl<'a> ViewBuilder<'a> {
         kind: unbound_widgets::overlay::OverlayKind,
         stack_idx: usize,
     ) -> u16 {
+        use unbound_abi::ZBand;
+
+        // 同类浮层叠放步进（严格高于单层内控件最大局部 Z 偏移）。
+        const LAYER_STRIDE: u16 = 1_000;
+        // 非菜单浮层（Popover / Tooltip 等）在 `ZBand::Popup` 内的低位子带上限（24_000）。
+        const POPUP_LOW_SUBBAND_MAX: u16 = ZBand::POPUP_BASE + 22 * LAYER_STRIDE;
+        // 菜单类浮层在 `ZBand::Popup` 内的高位子带起点（25_000）与上限（49_000）。
+        const MENU_SUBBAND_BASE: u16 = POPUP_LOW_SUBBAND_MAX + LAYER_STRIDE;
+        const MENU_SUBBAND_MAX: u16 = ZBand::POPUP_MAX.saturating_sub(LAYER_STRIDE - 1);
+        const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(LAYER_STRIDE);
+
         let idx = u16::try_from(stack_idx).unwrap_or(20).min(20);
         match kind {
-            unbound_widgets::overlay::OverlayKind::Modal => unbound_abi::ZBand::MODAL_BASE
-                .saturating_add(idx.min(8).saturating_mul(1000))
-                .min(unbound_abi::ZBand::MODAL_MAX.saturating_sub(1000)),
-            unbound_widgets::overlay::OverlayKind::Menu => 25_000_u16
-                .saturating_add(idx.saturating_mul(1000))
-                .min(49_000),
-            _ => (PORTAL_Z_BASE as u16)
-                .saturating_add(1000)
-                .saturating_add(idx.saturating_mul(1000))
-                .min(24_000),
+            unbound_widgets::overlay::OverlayKind::Modal => ZBand::MODAL_BASE
+                .saturating_add(idx.min(8).saturating_mul(LAYER_STRIDE))
+                .min(MODAL_SUBBAND_MAX),
+            unbound_widgets::overlay::OverlayKind::Menu => MENU_SUBBAND_BASE
+                .saturating_add(idx.saturating_mul(LAYER_STRIDE))
+                .min(MENU_SUBBAND_MAX),
+            _ => ZBand::POPUP_BASE
+                .saturating_add(idx.saturating_mul(LAYER_STRIDE))
+                .min(POPUP_LOW_SUBBAND_MAX),
         }
     }
 
@@ -7122,18 +7137,24 @@ impl<'a> ViewBuilder<'a> {
     /// 同一帧存在多层嵌套模态框时按声明顺序步进 `1000`（严格高于内部控件最大局部 Z 偏移，
     /// 避免下层模态框的图标或按钮穿透上层模态遮罩与卡片底板），并钳制在 `ZBand::MODAL_MAX` 之内。
     pub(crate) fn resolve_modal_z_index(&self, effective_key: u64) -> u16 {
-        let modal_idx = self
-            .overlays
-            .stack()
-            .entries()
-            .iter()
-            .filter(|e| e.kind == unbound_widgets::overlay::OverlayKind::Modal)
-            .position(|e| e.node == effective_key)
-            .unwrap_or(0);
+        let mut modal_count = 0usize;
+        let mut found_idx = None;
+        for entry in self.overlays.stack().entries() {
+            if entry.kind == unbound_widgets::overlay::OverlayKind::Modal {
+                if entry.node == effective_key {
+                    found_idx = Some(modal_count);
+                    break;
+                }
+                modal_count += 1;
+            }
+        }
+        // 未登记到 `OverlayManager` 的轻量模态容器（如 `modal_scrim` / `drawer_right`）
+        // 自动排在现有已入栈模态层之上，避免与下层 `StandardModal` 发生 Z 序碰撞。
+        let modal_idx = found_idx.unwrap_or(modal_count);
         Self::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Modal, modal_idx)
     }
 
-    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `ZBand::MODAL_BASE` 浮层与 `SCRIM` 命中遮罩）。
+    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `ZBand::Modal` 浮层与 `SCRIM` 命中遮罩）。
     #[track_caller]
     pub fn modal_scrim(
         &mut self,
@@ -7144,10 +7165,12 @@ impl<'a> ViewBuilder<'a> {
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
         let vp = self.ctx.viewport;
+        let effective_scrim = self.scoped_key(scrim_key);
+        let modal_z = self.resolve_modal_z_index(effective_scrim);
         let scrim_desc = RawNodeDesc::container()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(i32::from(unbound_abi::ZBand::MODAL_BASE))
+            .z_index(i32::from(modal_z))
             .portal_root()
             .align(unbound_abi::Align::Center)
             .justify(unbound_abi::Justify::Center)
@@ -7171,7 +7194,7 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明右侧滑出抽屉浮层容器（自动开启 `ZBand::MODAL_BASE` 浮层与左侧半透明遮罩）。
+    /// 声明右侧滑出抽屉浮层容器（自动开启 `ZBand::Modal` 浮层与左侧半透明遮罩）。
     #[track_caller]
     pub fn drawer_right(
         &mut self,
@@ -7181,11 +7204,13 @@ impl<'a> ViewBuilder<'a> {
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
         let vp = self.ctx.viewport;
+        let effective_scrim = self.scoped_key(scrim_key);
+        let modal_z = self.resolve_modal_z_index(effective_scrim);
         let scrim_desc = RawNodeDesc::container()
             .row()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(i32::from(unbound_abi::ZBand::MODAL_BASE))
+            .z_index(i32::from(modal_z))
             .portal_root()
             .justify(unbound_abi::Justify::FlexEnd)
             .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()));
