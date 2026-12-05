@@ -19,7 +19,8 @@ use std::hash::Hash;
 use ash::vk;
 
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
-use crate::frame::{DeferredDestroyQueue, align_up};
+use crate::deferred_destroy::DeferredDestroyQueue;
+use crate::frame::align_up;
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
 
 /// 默认瓦片有效内容边长（像素）。

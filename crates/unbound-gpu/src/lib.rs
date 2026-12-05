@@ -22,12 +22,15 @@
 #![warn(missing_debug_implementations)]
 
 pub mod atlas;
+pub(crate) mod backdrop_blur;
 pub mod bc7_atlas;
 pub mod curve;
 pub mod custom_pass;
 pub mod data;
 pub mod debug;
+pub mod deferred_destroy;
 pub mod device;
+pub(crate) mod external_texture;
 pub mod frame;
 pub mod inspector;
 pub mod pipeline;
@@ -45,6 +48,7 @@ pub mod tile_atlas;
 pub mod timing;
 pub mod tlsf;
 pub mod video;
+pub(crate) mod viewport_3d;
 
 pub use atlas::{AtlasKind, AtlasSet, AtlasTexture, AtlasUpload};
 pub use bc7_atlas::{
@@ -70,6 +74,7 @@ pub use debug::{
     RecoveryError, RecoveryPolicy, RenderDoc, VALIDATION, ValidationCounter, is_device_lost,
     recover_with,
 };
+pub use deferred_destroy::DeferredDestroyQueue;
 pub use device::{
     Buffer, CompressedTextureBackend, CompressedTextureCapabilities, DeviceExtensionResolution,
     Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry,

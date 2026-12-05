@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use ash::vk;
 
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
-use crate::frame::{DeferredDestroyQueue, align_up};
+use crate::deferred_destroy::DeferredDestroyQueue;
+use crate::frame::align_up;
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
 
 /// 单张 BC7 动态图集页的固定宽高（像素）。

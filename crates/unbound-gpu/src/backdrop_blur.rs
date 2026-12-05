@@ -1,0 +1,1596 @@
+//! 应用内亚克力毛玻璃背景模糊与零拷贝外部纹理 Dual-Kawase 模糊管线。
+//!
+//! 负责背板分层切分规划、单轮高精度 Dual-Kawase 金字塔参数计算、256px 桶对齐离屏纹理池、
+//! 外接无 `SAMPLED` 交换链的中转颜色缓冲、待录制零拷贝纹理模糊队列以及按帧代次延迟回收。
+
+use ash::vk;
+
+use crate::data::{BackdropCompositePush, BlurPush, PassLayer};
+use crate::deferred_destroy::DeferredDestroyQueue;
+use crate::device::{Gpu, GpuError};
+use crate::external_texture::ExternalTextureManager;
+use crate::frame::{FrameStats, RenderTarget, image_barrier};
+use crate::pipeline::Pipelines;
+use crate::texture_blur::{KawasePassKind, TextureBlurPlan};
+use crate::video::VideoSurfaceManager;
+
+/// 单帧多段后景切分的安全上限（超出时将更高 `split_z` 请求合并到末段）。
+pub const MAX_BACKDROP_TIERS: usize = 4;
+
+/// 应用内亚克力单轮 Dual-Kawase 金字塔的最大降采样级数（最高 1/32，覆盖 4K 高 DPI）。
+pub(crate) const MAX_BACKDROP_BLUR_LEVELS: usize = 5;
+
+/// 零拷贝纹理模糊输出的最大长边分辨率（像素），避免高分辨率源图分配全尺寸模糊纹理。
+const MAX_BLUR_OUTPUT_EXTENT: u32 = 512;
+
+/// 背景模糊金字塔的 256px 桶对齐步长（与 `ensure_depth_size` 对齐策略一致）。
+const BLUR_BUCKET_PX: u32 = 256;
+
+/// 按目标物理高斯标准差 `radius` 与渲染目标尺寸，解析推导无混叠单轮 Dual-Kawase
+/// 金字塔级数与每级纹素偏移倍率（`0.5..=1.75`）。
+///
+/// 经典 SIGGRAPH 2015 Dual-Kawase（5-tap 降采 + 12 权重 8-tap 升采）在第 `k` 级
+/// 产生的单轴方差近似为 `(1.8333 * offset^2 + 0.75) * 4^k`，总方差为等比求和
+/// `(1.8333 * offset^2 + 0.75) * (4^levels - 1) / 3`。将每级偏移严格收敛在
+/// `[0.5, 1.75]` 纹素内可消除跨纹素欠采样与重影，避免多轮盲跑导致模糊过度扩散。
+#[must_use]
+pub(crate) fn backdrop_blur_plan(radius: f32, width: u32, height: u32) -> (usize, f32) {
+    // 兼容历史测试/调用传入 `radius <= 0.0` 时的保守默认模糊强度。
+    let sigma = if radius.is_finite() && radius > 0.0 {
+        radius.clamp(1.0, 96.0)
+    } else {
+        6.0
+    };
+    let mut max_levels = 1usize;
+    for lvl in 2..=MAX_BACKDROP_BLUR_LEVELS {
+        if (width >> lvl) >= 2 && (height >> lvl) >= 2 {
+            max_levels = lvl;
+        } else {
+            break;
+        }
+    }
+    // 优先选择在 `offset <= 1.5` 无混叠上限内即可覆盖目标 `sigma` 的最小金字塔级数。
+    const MAX_UNIT_VAR: f32 = 1.833_333_4 * 1.5 * 1.5 + 0.75;
+    let target_var = sigma * sigma;
+    let mut levels = max_levels;
+    for lvl in 1..=max_levels {
+        let geom = ((1u32 << (2 * lvl)) - 1) as f32 / 3.0;
+        if MAX_UNIT_VAR * geom >= target_var {
+            levels = lvl;
+            break;
+        }
+    }
+    let geom = ((1u32 << (2 * levels)) - 1) as f32 / 3.0;
+    let unit_var = target_var / geom;
+    let offset = ((unit_var - 0.75).max(0.0) / 1.833_333_4)
+        .sqrt()
+        .clamp(0.5, 1.75);
+    (levels, offset)
+}
+
+/// UI 请求的毛玻璃背景虚化区域。
+///
+/// 矩形使用渲染目标的**物理像素**坐标。GPU 先绘制 `z < split_z` 的底层主场景，
+/// 再使用 Dual-Kawase 滤镜模糊该矩形后方区域并按 `corner_radii` 圆角遮罩合成回目标，
+/// 最后绘制 `z >= split_z` 的浮层自身半透明表面与内容。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BackdropRequest {
+    /// 物理像素坐标 `(x, y, width, height)`。
+    pub rect: [f32; 4],
+    /// Dual-Kawase 模糊半径（物理像素）。
+    pub radius: f32,
+    /// 四角独立圆角半径 `(左上, 右上, 右下, 左下)`（物理像素）。
+    pub corner_radii: [f32; 4],
+    /// 所属图元所在的图层，保留供分层渲染器在对应图层下方精确合成。
+    pub layer_key_prefix: u64,
+    /// 底层场景与浮层的 Z 切分阈值：非零时渲染器先画 `z < split_z`，
+    /// 再执行毛玻璃模糊与合成，最后以 `LOAD` 模式叠加 `z >= split_z` 的浮层图元。
+    pub split_z: u16,
+    /// 亚克力色调叠层（归一化 sRGB `rgb` 与 `tint_opacity`）；全零时仅输出纯模糊。
+    pub tint_color: [f32; 4],
+    /// 明度混合强度 `[0.0, 1.0]`（Fluent 2 / WinUI 3 Luminosity Blend）。
+    pub luminosity_opacity: f32,
+    /// 屏幕空间程序化微噪点强度（典型值 `0.015..=0.025`）。
+    pub noise_opacity: f32,
+    /// 背景色彩饱和度增强系数（`<= 0.0` 视为 `1.0` 不变）。
+    pub saturation: f32,
+}
+
+impl Default for BackdropRequest {
+    fn default() -> Self {
+        Self {
+            rect: [0.0; 4],
+            radius: 0.0,
+            corner_radii: [0.0; 4],
+            layer_key_prefix: (PassLayer::Overlay as u64) << 56,
+            split_z: 0,
+            tint_color: [0.0; 4],
+            luminosity_opacity: 0.0,
+            noise_opacity: 0.0,
+            saturation: 0.0,
+        }
+    }
+}
+
+/// 收集本帧所有正 `split_z` 并去重升序排列，最多返回 [`MAX_BACKDROP_TIERS`] 个分段。
+#[must_use]
+pub(crate) fn backdrop_overlay_split_tiers(
+    backdrops: &[BackdropRequest],
+) -> ([u16; MAX_BACKDROP_TIERS], usize) {
+    let mut tiers = [0u16; MAX_BACKDROP_TIERS];
+    let mut count = 0usize;
+    let mut all_pos: Vec<u16> = backdrops
+        .iter()
+        .map(|b| b.split_z)
+        .filter(|&z| z > 0)
+        .collect();
+    all_pos.sort_unstable();
+    all_pos.dedup();
+    for z in all_pos.into_iter().take(MAX_BACKDROP_TIERS) {
+        tiers[count] = z;
+        count += 1;
+    }
+    (tiers, count)
+}
+
+/// 计算本帧毛玻璃背板请求的浮层 Z 切分阈值（取全部正 `split_z` 的最小值）。
+#[must_use]
+#[allow(dead_code)]
+pub(crate) fn backdrop_overlay_split_z(backdrops: &[BackdropRequest]) -> Option<u16> {
+    let (tiers, count) = backdrop_overlay_split_tiers(backdrops);
+    (count > 0).then_some(tiers[0])
+}
+
+/// 按长边 `<= MAX_BLUR_OUTPUT_EXTENT` 保持宽高比计算模糊输出尺寸。
+#[must_use]
+pub(crate) fn capped_blur_output_extent(width: u32, height: u32) -> (u32, u32) {
+    let w = width.max(1);
+    let h = height.max(1);
+    let long_edge = w.max(h);
+    if long_edge <= MAX_BLUR_OUTPUT_EXTENT {
+        return (w, h);
+    }
+    let scale = MAX_BLUR_OUTPUT_EXTENT as f32 / long_edge as f32;
+    let out_w = ((w as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
+    let out_h = ((h as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
+    (out_w, out_h)
+}
+
+/// 将背景模糊逻辑维度向上对齐到 256px 桶尺寸，消除窗口拖拽缩放时的逐像素纹理重建。
+#[inline]
+const fn blur_bucket_dim(dim: u32) -> u32 {
+    let clamped = if dim == 0 { 1 } else { dim };
+    clamped.div_ceil(BLUR_BUCKET_PX) * BLUR_BUCKET_PX
+}
+
+/// 计算桶对齐纹理中有效逻辑子区域的归一化 UV 矩形 `[0, 0, logical_w / alloc_w, logical_h / alloc_h]`。
+#[inline]
+fn blur_uv_rect(logical: (u32, u32), alloc: (u32, u32)) -> [f32; 4] {
+    let w = (logical.0 as f32 / alloc.0.max(1) as f32).clamp(0.0, 1.0);
+    let h = (logical.1 as f32 / alloc.1.max(1) as f32).clamp(0.0, 1.0);
+    [0.0, 0.0, w, h]
+}
+
+/// 离屏池单个槽位持有的驱动图像资源。
+struct BlurTexture {
+    desc: unbound_graph::TextureDesc,
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+}
+
+/// 待在当前帧命令缓冲区中录制的零拷贝纹理模糊任务。
+#[derive(Clone, Debug)]
+struct PendingTextureBlur {
+    source_slot: u32,
+    dst_slot: u32,
+    plan: TextureBlurPlan,
+    dst_newly_created: bool,
+}
+
+/// 外接无 `SAMPLED` 用途交换链图像需要渲染背板模糊时使用的离屏中转颜色附件。
+struct BackdropScratch {
+    format: vk::Format,
+    width: u32,
+    height: u32,
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    layout: vk::ImageLayout,
+}
+
+impl BackdropScratch {
+    fn new(gpu: &Gpu, format: vk::Format, width: u32, height: u32) -> Result<Self, GpuError> {
+        let w = width.max(1);
+        let h = height.max(1);
+        // SAFETY: 仅创建带 SAMPLED 与 TRANSFER_SRC 用途的离屏颜色缓冲，供外接交换链含背板模糊时使用。
+        let (image, memory, view) = unsafe {
+            RenderTarget::create_image(
+                gpu,
+                w,
+                h,
+                format,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC,
+                false,
+            )?
+        };
+        Ok(Self {
+            format,
+            width: w,
+            height: h,
+            image,
+            memory,
+            view,
+            layout: vk::ImageLayout::UNDEFINED,
+        })
+    }
+
+    /// # Safety
+    /// 必须确保图像不再被任何在飞命令缓冲区引用。
+    unsafe fn destroy(self, gpu: &Gpu) {
+        // SAFETY: 调用方保证已无在飞命令缓冲区引用该中转附件。
+        unsafe {
+            gpu.device.destroy_image_view(self.view, None);
+            gpu.device.destroy_image(self.image, None);
+            gpu.device.free_memory(self.memory, None);
+        }
+    }
+}
+
+/// 背景模糊暂存目标及其校验渲染图。
+///
+/// [`OffscreenPool`](unbound_graph::OffscreenPool) 负责槽位簿记；本结构体拥有 Vulkan 图像。
+/// 槽位跨帧保留图像，因此稳态下零资源创建、零描述符写入。
+struct BlurTargets {
+    pool: unbound_graph::OffscreenPool,
+    textures: Vec<Option<BlurTexture>>,
+    /// 因规格变化被替换下来的旧模糊图像，延迟至对应帧围栏退役后再销毁。
+    deferred_destroys: DeferredDestroyQueue<BlurTexture>,
+    /// 本帧内已获取但暂缓归还的模糊池槽位，防止同帧后续模糊 Pass 复用并覆盖仍在录制中的图像。
+    pending_releases: Vec<unbound_graph::PooledTexture>,
+    /// 按在飞帧槽位隔离的模糊描述符集缓存记录。
+    bindings: Vec<Vec<Option<(vk::ImageView, vk::ImageLayout, vk::ImageView)>>>,
+    /// 当前帧录制期间单调递增的模糊描述符集游标。
+    set_cursor: usize,
+    /// 描述 拷贝 → 模糊 → 合成 流程的已编译渲染图。
+    graph: unbound_graph::CompiledGraph,
+}
+
+impl BlurTargets {
+    fn new() -> Self {
+        Self {
+            pool: unbound_graph::OffscreenPool::new(),
+            textures: Vec::new(),
+            deferred_destroys: DeferredDestroyQueue::new(),
+            pending_releases: Vec::new(),
+            bindings: Vec::new(),
+            set_cursor: 0,
+            graph: Self::compile_graph(),
+        }
+    }
+
+    fn reap_retired(&mut self, gpu: &Gpu, completed_frame: u64) {
+        self.deferred_destroys
+            .drain_ready_with(completed_frame, |old| {
+                // SAFETY: 对应帧围栏已退役，旧模糊图像不再被 GPU 引用。
+                unsafe {
+                    gpu.device.destroy_image_view(old.view, None);
+                    gpu.device.destroy_image(old.image, None);
+                    gpu.device.free_memory(old.memory, None);
+                }
+            });
+    }
+
+    /// 声明背景虚化处理链并由渲染图校验合法性。
+    ///
+    /// 渲染图仅在初始化时编译一次。
+    fn compile_graph() -> unbound_graph::CompiledGraph {
+        use unbound_graph::{PassKind, RenderGraph, TextureDesc, TextureFormat, TextureRole};
+
+        let mut graph = RenderGraph::new();
+        let desc = TextureDesc::new(1, 1, TextureFormat::Rgba8);
+        let scene = graph.add_texture(
+            desc,
+            TextureRole::External, // 场景颜色附件
+        );
+        let half = graph.add_texture(desc, TextureRole::Transient);
+        let full = graph.add_texture(desc, TextureRole::Transient);
+        graph.add_pass(
+            "blur-down",
+            PassKind::Blur { radius: 20 },
+            &[scene],
+            &[half],
+        );
+        graph.add_pass("blur-up", PassKind::Blur { radius: 20 }, &[half], &[full]);
+        graph.add_pass(
+            "backdrop-composite",
+            PassKind::Composite,
+            &[full, scene],
+            &[scene],
+        );
+        graph.compile().unwrap_or(unbound_graph::CompiledGraph {
+            passes: Vec::new(),
+            lifetimes: Vec::new(),
+        })
+    }
+
+    /// 确保 `slot` 持有匹配 `desc` 的图像并返回其视图。
+    ///
+    /// 第二个返回值若为 `true`，表示图像刚被（重）创建，尚需执行 `UNDEFINED → GENERAL` 布局转换。
+    fn ensure(
+        &mut self,
+        gpu: &Gpu,
+        slot: u32,
+        desc: unbound_graph::TextureDesc,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(vk::ImageView, vk::Image, bool), GpuError> {
+        let index = slot as usize;
+        if self.textures.len() <= index {
+            self.textures.resize_with(index + 1, || None);
+        }
+        if let Some(texture) = &self.textures[index]
+            && texture.desc == desc
+        {
+            return Ok((texture.view, texture.image, false));
+        }
+        if let Some(old) = self.textures[index].take() {
+            // 严禁在命令缓冲区录制期或上一帧仍在飞期间立即销毁旧图像；统一延后至围栏退役后回收。
+            self.deferred_destroys
+                .defer(current_frame, frames_in_flight, old);
+        }
+        let vk_format = match desc.format {
+            unbound_graph::TextureFormat::Rgba8 => vk::Format::R8G8B8A8_UNORM,
+            unbound_graph::TextureFormat::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
+            unbound_graph::TextureFormat::R8 => vk::Format::R8_UNORM,
+        };
+        // SAFETY: 仅创建资源；所有权存入对应槽位。
+        let (image, memory, view) = unsafe {
+            RenderTarget::create_image(
+                gpu,
+                desc.width,
+                desc.height,
+                vk_format,
+                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
+                false,
+            )?
+        };
+        self.textures[index] = Some(BlurTexture {
+            desc,
+            image,
+            memory,
+            view,
+        });
+        Ok((view, image, true))
+    }
+
+    /// # Safety
+    /// 设备必须处于空闲状态。
+    unsafe fn destroy(&mut self, gpu: &Gpu) {
+        self.deferred_destroys.drain_all_with(|texture| {
+            // SAFETY: 调用方保证设备已空闲。
+            unsafe {
+                gpu.device.destroy_image_view(texture.view, None);
+                gpu.device.destroy_image(texture.image, None);
+                gpu.device.free_memory(texture.memory, None);
+            }
+        });
+        for texture in self.textures.drain(..).flatten() {
+            // SAFETY: 调用方保证设备已空闲。
+            unsafe {
+                gpu.device.destroy_image_view(texture.view, None);
+                gpu.device.destroy_image(texture.image, None);
+                gpu.device.free_memory(texture.memory, None);
+            }
+        }
+    }
+}
+
+/// 应用内亚克力模糊与零拷贝纹理模糊子管线：收拢模糊池、待处理任务与中转附件状态。
+pub(crate) struct BackdropBlurPipeline {
+    /// 背景模糊暂存目标与渲染图。
+    blur: BlurTargets,
+    /// 待在当前帧命令缓冲区中录制的零拷贝外部纹理模糊任务队列。
+    pending_texture_blurs: Vec<PendingTextureBlur>,
+    /// 外接无 `SAMPLED` 用途的交换链图像需要渲染 `BackdropRequest` 时使用的离屏中转附件。
+    backdrop_scratch: Option<BackdropScratch>,
+    /// 尺寸或格式变更退役的旧中转附件延迟销毁队列。
+    deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
+    /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
+    using_backdrop_scratch: bool,
+}
+
+impl core::fmt::Debug for BackdropBlurPipeline {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BackdropBlurPipeline")
+            .field("pool_creations", &self.blur.pool.creation_count())
+            .field("pending_texture_blurs", &self.pending_texture_blurs.len())
+            .field("using_backdrop_scratch", &self.using_backdrop_scratch)
+            .field(
+                "deferred_scratch_destroys",
+                &self.deferred_scratch_destroys.len(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for BackdropBlurPipeline {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BackdropBlurPipeline {
+    /// 创建应用内亚克力与纹理模糊子管线。
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self {
+            blur: BlurTargets::new(),
+            pending_texture_blurs: Vec::new(),
+            backdrop_scratch: None,
+            deferred_scratch_destroys: DeferredDestroyQueue::new(),
+            using_backdrop_scratch: false,
+        }
+    }
+
+    /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
+    #[must_use]
+    pub(crate) fn pool_creation_count(&self) -> u64 {
+        self.blur.pool.creation_count()
+    }
+
+    /// 在每帧录制开始时重置描述符集游标并按需启用离屏中转颜色缓冲。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin_frame(
+        &mut self,
+        gpu: &Gpu,
+        external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
+        external_color_format: vk::Format,
+        has_backdrops: bool,
+        frame_index: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        self.blur.set_cursor = 0;
+        self.using_backdrop_scratch = false;
+        if let Some((_, _, ext_w, ext_h)) = external_color
+            && has_backdrops
+            && ext_w > 0
+            && ext_h > 0
+        {
+            self.ensure_backdrop_scratch(
+                gpu,
+                external_color_format,
+                ext_w,
+                ext_h,
+                frame_index,
+                frames_in_flight,
+            )?;
+            self.using_backdrop_scratch = true;
+        }
+        Ok(())
+    }
+
+    /// 本帧是否经由离屏中转附件渲染。
+    #[must_use]
+    pub(crate) const fn is_using_scratch(&self) -> bool {
+        self.using_backdrop_scratch
+    }
+
+    /// 若本帧启用了离屏中转附件，返回 `(image, view, width, height, layout)`。
+    #[must_use]
+    pub(crate) fn active_scratch_info(
+        &self,
+    ) -> Option<(vk::Image, vk::ImageView, u32, u32, vk::ImageLayout)> {
+        if !self.using_backdrop_scratch {
+            return None;
+        }
+        self.backdrop_scratch
+            .as_ref()
+            .map(|s| (s.image, s.view, s.width, s.height, s.layout))
+    }
+
+    /// 更新当前激活中转附件的跟踪布局（仅当本帧使用中转附件时生效）。
+    pub(crate) fn set_scratch_layout(&mut self, layout: vk::ImageLayout) {
+        if self.using_backdrop_scratch
+            && let Some(scratch) = &mut self.backdrop_scratch
+        {
+            scratch.layout = layout;
+        }
+    }
+
+    /// 若本帧启用了离屏中转附件，则将其拷贝回 `external_color` 并转换至最终呈现或附件布局。
+    pub(crate) fn finish_frame_scratch_copy(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
+        external_present: bool,
+    ) {
+        if !self.using_backdrop_scratch {
+            return;
+        }
+        let (Some((ext_image, _, ext_w, ext_h)), Some(scratch)) =
+            (external_color, self.backdrop_scratch.as_mut())
+        else {
+            return;
+        };
+        let pre_copy = [
+            image_barrier(
+                scratch.image,
+                scratch.layout,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_READ,
+                false,
+            ),
+            image_barrier(
+                ext_image,
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::PipelineStageFlags2::TOP_OF_PIPE,
+                vk::AccessFlags2::NONE,
+                vk::PipelineStageFlags2::TRANSFER,
+                vk::AccessFlags2::TRANSFER_WRITE,
+                false,
+            ),
+        ];
+        let copy_region = [vk::ImageCopy::default()
+            .src_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .dst_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .extent(vk::Extent3D {
+                width: ext_w.min(scratch.width),
+                height: ext_h.min(scratch.height),
+                depth: 1,
+            })];
+        let final_layout = if external_present {
+            vk::ImageLayout::PRESENT_SRC_KHR
+        } else {
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        };
+        let (dst_stage, dst_access) = if external_present {
+            (
+                vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                vk::AccessFlags2::NONE,
+            )
+        } else {
+            (
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            )
+        };
+        let post_copy = [image_barrier(
+            ext_image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            final_layout,
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_WRITE,
+            dst_stage,
+            dst_access,
+            false,
+        )];
+        // SAFETY: scratch 与交换链图像同尺寸同格式，拷贝后按需转至 PRESENT_SRC_KHR。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&pre_copy),
+            );
+            gpu.device.cmd_copy_image(
+                cmd,
+                scratch.image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                ext_image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &copy_region,
+            );
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&post_copy),
+            );
+        }
+        scratch.layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+    }
+
+    /// 帧录制末尾归还本帧暂缓释放的全部模糊池槽位句柄。
+    pub(crate) fn release_frame_pool_handles(&mut self) {
+        for handle in self.blur.pending_releases.drain(..) {
+            self.blur.pool.release(handle);
+        }
+    }
+
+    /// 将一个零拷贝纹理模糊任务入队，并对同目标 `dst_slot` 执行原地合并去重。
+    pub(crate) fn enqueue_texture_blur(
+        &mut self,
+        source_slot: u32,
+        dst_slot: u32,
+        plan: TextureBlurPlan,
+        dst_newly_created: bool,
+    ) {
+        if let Some(existing) = self
+            .pending_texture_blurs
+            .iter_mut()
+            .find(|item| item.dst_slot == dst_slot)
+        {
+            existing.source_slot = source_slot;
+            existing.plan = plan;
+            existing.dst_newly_created |= dst_newly_created;
+        } else {
+            self.pending_texture_blurs.push(PendingTextureBlur {
+                source_slot,
+                dst_slot,
+                plan,
+                dst_newly_created,
+            });
+        }
+    }
+
+    /// 在当前帧命令缓冲区中录制所有待处理的零拷贝外部纹理模糊计算 Pass。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_pending_texture_blurs(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &mut Pipelines,
+        external_textures: &ExternalTextureManager,
+        video: &VideoSurfaceManager,
+        stats: &mut FrameStats,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        frame_index: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        let pending = core::mem::take(&mut self.pending_texture_blurs);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        for item in pending {
+            let Some(source_view) = external_textures.slot_view(item.source_slot).or_else(|| {
+                video
+                    .slot_view_and_size(item.source_slot)
+                    .map(|(view, _, _)| view)
+            }) else {
+                continue;
+            };
+            let Some((dst_image, dst_view)) = external_textures.slot_image_and_view(item.dst_slot)
+            else {
+                continue;
+            };
+
+            let half_desc = unbound_graph::TextureDesc::new(
+                item.plan.half_size.0,
+                item.plan.half_size.1,
+                unbound_graph::TextureFormat::Rgba8,
+            );
+            let half = self.blur.pool.acquire(half_desc);
+            let (half_view, half_image, half_new) =
+                self.blur
+                    .ensure(gpu, half.slot, half_desc, frame_index, frames_in_flight)?;
+
+            let mut quarter_handle = None;
+            let (quarter_view, quarter_image, quarter_new) = if let Some((qw, qh)) =
+                item.plan.quarter_size
+            {
+                let quarter_desc =
+                    unbound_graph::TextureDesc::new(qw, qh, unbound_graph::TextureFormat::Rgba8);
+                let quarter = self.blur.pool.acquire(quarter_desc);
+                quarter_handle = Some(quarter);
+                self.blur.ensure(
+                    gpu,
+                    quarter.slot,
+                    quarter_desc,
+                    frame_index,
+                    frames_in_flight,
+                )?
+            } else {
+                (vk::ImageView::null(), vk::Image::null(), false)
+            };
+
+            if half_new {
+                Self::transition_blur_image(gpu, cmd, half_image);
+            }
+            if quarter_new {
+                Self::transition_blur_image(gpu, cmd, quarter_image);
+            }
+            let (dst_old_layout, src_stage, src_access) = if item.dst_newly_created {
+                (
+                    vk::ImageLayout::UNDEFINED,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                )
+            } else {
+                (
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                )
+            };
+            let to_general = [image_barrier(
+                dst_image,
+                dst_old_layout,
+                vk::ImageLayout::GENERAL,
+                src_stage,
+                src_access,
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_SAMPLED_READ,
+                false,
+            )];
+            // SAFETY: 向当前帧命令缓冲区录制目标图像布局转换屏障。
+            unsafe {
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_general),
+                );
+            }
+
+            let mut round_source_view = source_view;
+            let mut round_source_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            for step in &item.plan.steps {
+                let (pipeline, step_src_view, step_src_layout, step_dst_view) = match step.kind {
+                    KawasePassKind::Downsample => {
+                        if step.iteration == 0 {
+                            (
+                                pipelines.blur_down,
+                                round_source_view,
+                                round_source_layout,
+                                half_view,
+                            )
+                        } else {
+                            (
+                                pipelines.blur_down,
+                                half_view,
+                                vk::ImageLayout::GENERAL,
+                                quarter_view,
+                            )
+                        }
+                    }
+                    KawasePassKind::Upsample => {
+                        if step.iteration == 1 {
+                            (
+                                pipelines.blur_up,
+                                quarter_view,
+                                vk::ImageLayout::GENERAL,
+                                half_view,
+                            )
+                        } else {
+                            (
+                                pipelines.blur_up,
+                                half_view,
+                                vk::ImageLayout::GENERAL,
+                                dst_view,
+                            )
+                        }
+                    }
+                };
+                let ds_index = self.blur.set_cursor;
+                self.blur.set_cursor += 1;
+                self.blur_pass(
+                    gpu,
+                    pipelines,
+                    stats,
+                    cmd,
+                    frame_slot,
+                    frames_in_flight as usize,
+                    ds_index,
+                    pipeline,
+                    step_src_view,
+                    step_src_layout,
+                    step_dst_view,
+                    step.dst_size,
+                    step.src_size,
+                    [0.0, 0.0, 1.0, 1.0],
+                    step.offset_radius,
+                    step.iteration,
+                )?;
+                if matches!(step.kind, KawasePassKind::Upsample) && step.iteration == 0 {
+                    round_source_view = dst_view;
+                    round_source_layout = vk::ImageLayout::GENERAL;
+                }
+            }
+
+            let to_read = [image_barrier(
+                dst_image,
+                vk::ImageLayout::GENERAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_WRITE,
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+                false,
+            )];
+            // SAFETY: 录制完成后将输出纹理转换回片元着色器只读采样布局。
+            unsafe {
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+                );
+            }
+
+            self.blur.pending_releases.push(half);
+            if let Some(quarter) = quarter_handle {
+                self.blur.pending_releases.push(quarter);
+            }
+        }
+        Ok(())
+    }
+
+    /// 为每个请求执行背景虚化链：采样、模糊、合成。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_backdrop(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &mut Pipelines,
+        stats: &mut FrameStats,
+        cmd: vk::CommandBuffer,
+        backdrops: &[BackdropRequest],
+        fallback_target: (u32, u32, vk::Image, vk::ImageView),
+        mut internal_target_layout: Option<&mut vk::ImageLayout>,
+        backdrop_pipeline: vk::Pipeline,
+        frame_slot: usize,
+        frame_index: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        if backdrops.is_empty() {
+            return Ok(());
+        }
+        debug_assert!(
+            !self.blur.graph.passes.is_empty(),
+            "the backdrop render graph must compile"
+        );
+        let Some((width, height, color_image, color_view)) =
+            self.resolve_backdrop_target(fallback_target)
+        else {
+            return Ok(());
+        };
+        for request in backdrops {
+            self.record_one_backdrop(
+                gpu,
+                pipelines,
+                stats,
+                cmd,
+                request,
+                width,
+                height,
+                color_image,
+                color_view,
+                internal_target_layout.as_deref_mut(),
+                backdrop_pipeline,
+                frame_slot,
+                frame_index,
+                frames_in_flight,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 仅为匹配指定 `tier_z` 分段的背板请求执行模糊与合成；
+    /// 当 `include_above_tier` 为 true 时，一并收纳超出 [`MAX_BACKDROP_TIERS`] 上限的更高 `split_z` 请求。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_backdrop_for_tier(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &mut Pipelines,
+        stats: &mut FrameStats,
+        cmd: vk::CommandBuffer,
+        backdrops: &[BackdropRequest],
+        fallback_target: (u32, u32, vk::Image, vk::ImageView),
+        mut internal_target_layout: Option<&mut vk::ImageLayout>,
+        backdrop_pipeline: vk::Pipeline,
+        frame_slot: usize,
+        frame_index: u64,
+        frames_in_flight: u32,
+        tier_z: u16,
+        include_above_tier: bool,
+    ) -> Result<(), GpuError> {
+        if backdrops.is_empty() {
+            return Ok(());
+        }
+        let Some((width, height, color_image, color_view)) =
+            self.resolve_backdrop_target(fallback_target)
+        else {
+            return Ok(());
+        };
+        for request in backdrops {
+            let matches = if tier_z == 0 {
+                request.split_z == 0
+            } else if include_above_tier {
+                request.split_z >= tier_z
+            } else {
+                request.split_z == tier_z
+            };
+            if matches {
+                self.record_one_backdrop(
+                    gpu,
+                    pipelines,
+                    stats,
+                    cmd,
+                    request,
+                    width,
+                    height,
+                    color_image,
+                    color_view,
+                    internal_target_layout.as_deref_mut(),
+                    backdrop_pipeline,
+                    frame_slot,
+                    frame_index,
+                    frames_in_flight,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 回收已完成在飞帧引用的旧模糊纹理与中转颜色附件。
+    pub(crate) fn reap_retired(&mut self, gpu: &Gpu, completed_frame: u64) {
+        self.blur.reap_retired(gpu, completed_frame);
+        self.deferred_scratch_destroys
+            .drain_ready_with(completed_frame, |scratch| {
+                // SAFETY: 对应帧围栏已退役，中转附件不再被 GPU 引用。
+                unsafe { scratch.destroy(gpu) };
+            });
+    }
+
+    /// 销毁当前与延迟队列中的中转颜色附件。
+    ///
+    /// # Safety
+    /// 调用方须确保设备已空闲。
+    pub(crate) unsafe fn destroy_scratch(&mut self, gpu: &Gpu) {
+        if let Some(scratch) = self.backdrop_scratch.take() {
+            // SAFETY: 调用方保证设备已空闲。
+            unsafe { scratch.destroy(gpu) };
+        }
+        self.deferred_scratch_destroys.drain_all_with(|scratch| {
+            // SAFETY: 调用方保证设备已空闲。
+            unsafe { scratch.destroy(gpu) };
+        });
+    }
+
+    /// 销毁模糊离屏池中的全部图像与延迟销毁队列。
+    ///
+    /// # Safety
+    /// 调用方须确保设备已空闲。
+    pub(crate) unsafe fn destroy_blur_targets(&mut self, gpu: &Gpu) {
+        // SAFETY: 调用方保证设备已空闲。
+        unsafe { self.blur.destroy(gpu) };
+    }
+
+    fn ensure_backdrop_scratch(
+        &mut self,
+        gpu: &Gpu,
+        format: vk::Format,
+        width: u32,
+        height: u32,
+        frame_index: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        let w = width.max(1);
+        let h = height.max(1);
+        if let Some(scratch) = &self.backdrop_scratch
+            && scratch.format == format
+            && scratch.width == w
+            && scratch.height == h
+        {
+            return Ok(());
+        }
+        if let Some(old) = self.backdrop_scratch.take() {
+            self.deferred_scratch_destroys
+                .defer(frame_index, frames_in_flight, old);
+        }
+        self.backdrop_scratch = Some(BackdropScratch::new(gpu, format, w, h)?);
+        Ok(())
+    }
+
+    fn resolve_backdrop_target(
+        &self,
+        fallback_target: (u32, u32, vk::Image, vk::ImageView),
+    ) -> Option<(u32, u32, vk::Image, vk::ImageView)> {
+        let (width, height, color_image, color_view) = if self.using_backdrop_scratch {
+            let scratch = self.backdrop_scratch.as_ref()?;
+            (scratch.width, scratch.height, scratch.image, scratch.view)
+        } else {
+            fallback_target
+        };
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some((width, height, color_image, color_view))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_one_backdrop(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &mut Pipelines,
+        stats: &mut FrameStats,
+        cmd: vk::CommandBuffer,
+        request: &BackdropRequest,
+        width: u32,
+        height: u32,
+        color_image: vk::Image,
+        color_view: vk::ImageView,
+        mut internal_target_layout: Option<&mut vk::ImageLayout>,
+        backdrop_pipeline: vk::Pipeline,
+        frame_slot: usize,
+        frame_index: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        use unbound_graph::TextureFormat;
+
+        let (levels, offset) = backdrop_blur_plan(request.radius, width, height);
+
+        // 场景颜色附件转换为着色器只读采样源。
+        let to_sample = [image_barrier(
+            color_image,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::SHADER_READ,
+            false,
+        )];
+        // SAFETY: 向自有命令缓冲区录制命令。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_sample),
+            );
+        }
+        if self.using_backdrop_scratch {
+            if let Some(scratch) = &mut self.backdrop_scratch {
+                scratch.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            }
+        } else if let Some(layout) = internal_target_layout.as_deref_mut() {
+            *layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        }
+
+        // 为单轮 Dual-Kawase 金字塔按 256px 桶对齐分配 `R16G16B16A16_SFLOAT` 中间纹理：
+        // 拖拽缩放窗口时，只要仍在同一 256px 桶内即可直接复用底层纹理，消除逐像素重建与延后销毁抖动；
+        // 各 Pass 通过 `uv_rect` 严格限定有效逻辑子区域，且 `backdrop.frag` 按 `textureSize` 归一化采样，
+        // 保证视觉输出与精确尺寸分配完全一致。
+        let alloc_full_w = blur_bucket_dim(width);
+        let alloc_full_h = blur_bucket_dim(height);
+        let mut mip_handles = Vec::with_capacity(levels);
+        let mut mip_views = Vec::with_capacity(levels);
+        let mut mip_sizes = Vec::with_capacity(levels);
+        let mut mip_alloc_sizes = Vec::with_capacity(levels);
+        for lvl in 0..levels {
+            let shift = (lvl + 1) as u32;
+            let mw = (width >> shift).max(1);
+            let mh = (height >> shift).max(1);
+            let alloc_mw = (alloc_full_w >> shift).max(1);
+            let alloc_mh = (alloc_full_h >> shift).max(1);
+            let desc = unbound_graph::TextureDesc::new(alloc_mw, alloc_mh, TextureFormat::Rgba16f);
+            let handle = self.blur.pool.acquire(desc);
+            let (view, image, is_new) =
+                self.blur
+                    .ensure(gpu, handle.slot, desc, frame_index, frames_in_flight)?;
+            if is_new {
+                Self::transition_blur_image(gpu, cmd, image);
+            }
+            mip_handles.push(handle);
+            mip_views.push(view);
+            mip_sizes.push((mw, mh));
+            mip_alloc_sizes.push((alloc_mw, alloc_mh));
+        }
+
+        let full_desc =
+            unbound_graph::TextureDesc::new(alloc_full_w, alloc_full_h, TextureFormat::Rgba16f);
+        let full = self.blur.pool.acquire(full_desc);
+        let (full_view, full_image, full_new) =
+            self.blur
+                .ensure(gpu, full.slot, full_desc, frame_index, frames_in_flight)?;
+        if full_new {
+            Self::transition_blur_image(gpu, cmd, full_image);
+        }
+
+        let scene_size = (width, height);
+        let frame_count = frames_in_flight as usize;
+
+        // 单轮 Dual-Kawase 降采样：scene -> mip[0] -> ... -> mip[levels - 1]。
+        let mut src_view = color_view;
+        let mut src_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let mut src_size = scene_size;
+        let mut src_uv_rect = [0.0, 0.0, 1.0, 1.0];
+        for lvl in 0..levels {
+            let set_idx = self.blur.set_cursor;
+            self.blur.set_cursor += 1;
+            self.blur_pass(
+                gpu,
+                pipelines,
+                stats,
+                cmd,
+                frame_slot,
+                frame_count,
+                set_idx,
+                pipelines.backdrop_blur_down,
+                src_view,
+                src_layout,
+                mip_views[lvl],
+                mip_sizes[lvl],
+                src_size,
+                src_uv_rect,
+                offset,
+                lvl as u32,
+            )?;
+            src_view = mip_views[lvl];
+            src_layout = vk::ImageLayout::GENERAL;
+            src_size = mip_sizes[lvl];
+            src_uv_rect = blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]);
+        }
+
+        // 单轮 Dual-Kawase 升采样：mip[levels - 1] -> ... -> mip[0] -> full。
+        for lvl in (0..levels).rev() {
+            let (dst_view, dst_size) = if lvl == 0 {
+                (full_view, scene_size)
+            } else {
+                (mip_views[lvl - 1], mip_sizes[lvl - 1])
+            };
+            let set_idx = self.blur.set_cursor;
+            self.blur.set_cursor += 1;
+            self.blur_pass(
+                gpu,
+                pipelines,
+                stats,
+                cmd,
+                frame_slot,
+                frame_count,
+                set_idx,
+                pipelines.backdrop_blur_up,
+                mip_views[lvl],
+                vk::ImageLayout::GENERAL,
+                dst_view,
+                dst_size,
+                mip_sizes[lvl],
+                blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]),
+                offset,
+                lvl as u32,
+            )?;
+        }
+
+        let comp_set = self.blur.set_cursor;
+        self.blur.set_cursor += 1;
+        let comp_ds = self.bind_blur_binding(
+            gpu,
+            pipelines,
+            frame_slot,
+            frame_count,
+            comp_set,
+            full_view,
+            vk::ImageLayout::GENERAL,
+            full_view,
+        )?;
+        self.composite_backdrop(
+            gpu,
+            pipelines,
+            stats,
+            cmd,
+            request,
+            width,
+            height,
+            color_image,
+            color_view,
+            internal_target_layout,
+            comp_ds,
+            backdrop_pipeline,
+        );
+
+        for handle in mip_handles {
+            self.blur.pending_releases.push(handle);
+        }
+        self.blur.pending_releases.push(full);
+        Ok(())
+    }
+
+    /// 将新建模糊图像转换到计算着色器可读写的 `GENERAL` 布局。
+    fn transition_blur_image(gpu: &Gpu, cmd: vk::CommandBuffer, image: vk::Image) {
+        let ready = [image_barrier(
+            image,
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::GENERAL,
+            vk::PipelineStageFlags2::TOP_OF_PIPE,
+            vk::AccessFlags2::NONE,
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_WRITE,
+            false,
+        )];
+        // SAFETY: 向自有命令缓冲区录制命令。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&ready),
+            );
+        }
+    }
+
+    /// 将预分配描述符集指向源/目标图像对，仅当绑定发生变化时才写入描述符。
+    #[allow(clippy::too_many_arguments)]
+    fn bind_blur_binding(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &mut Pipelines,
+        frame_slot: usize,
+        frame_count: usize,
+        set_index: usize,
+        source_view: vk::ImageView,
+        source_layout: vk::ImageLayout,
+        dest_view: vk::ImageView,
+    ) -> Result<vk::DescriptorSet, GpuError> {
+        let slot = frame_slot % frame_count.max(1);
+        let ds = pipelines.ensure_blur_set(gpu, slot, set_index)?;
+        if self.blur.bindings.len() <= slot {
+            self.blur.bindings.resize_with(slot + 1, Vec::new);
+        }
+        if self.blur.bindings[slot].len() <= set_index {
+            self.blur.bindings[slot].resize(set_index + 1, None);
+        }
+        let binding = (source_view, source_layout, dest_view);
+        if self.blur.bindings[slot][set_index] == Some(binding) {
+            return Ok(ds);
+        }
+        // SAFETY: 录制前渲染器已等待该帧槽位退役，且同帧内按单调游标独占 `set_index`。
+        unsafe {
+            pipelines.update_blur_set(
+                gpu,
+                slot,
+                set_index,
+                source_view,
+                source_layout,
+                dest_view,
+            );
+        }
+        self.blur.bindings[slot][set_index] = Some(binding);
+        Ok(ds)
+    }
+
+    /// 调度一步 Dual-Kawase 计算并插入屏障使写入对下一读取者可见。
+    #[allow(clippy::too_many_arguments)]
+    fn blur_pass(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &mut Pipelines,
+        stats: &mut FrameStats,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        frame_count: usize,
+        set_index: usize,
+        pipeline: vk::Pipeline,
+        source_view: vk::ImageView,
+        source_layout: vk::ImageLayout,
+        dest_view: vk::ImageView,
+        dest_size: (u32, u32),
+        _source_size: (u32, u32),
+        source_uv_rect: [f32; 4],
+        radius: f32,
+        iteration: u32,
+    ) -> Result<(), GpuError> {
+        let ds = self.bind_blur_binding(
+            gpu,
+            pipelines,
+            frame_slot,
+            frame_count,
+            set_index,
+            source_view,
+            source_layout,
+            dest_view,
+        )?;
+
+        let push = BlurPush {
+            uv_rect: source_uv_rect,
+            dst_size: [dest_size.0 as f32, dest_size.1 as f32],
+            radius,
+            iteration,
+        };
+        // SAFETY: 命令缓冲区处于录制状态；管线、布局与描述符集均归本渲染器所有。
+        unsafe {
+            let device = &gpu.device;
+            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
+            device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                pipelines.blur_layout,
+                0,
+                &[ds],
+                &[],
+            );
+            device.cmd_push_constants(
+                cmd,
+                pipelines.blur_layout,
+                vk::ShaderStageFlags::COMPUTE
+                    | vk::ShaderStageFlags::VERTEX
+                    | vk::ShaderStageFlags::FRAGMENT,
+                0,
+                bytemuck::bytes_of(&push),
+            );
+            device.cmd_dispatch(
+                cmd,
+                dest_size.0.div_ceil(8).max(1),
+                dest_size.1.div_ceil(8).max(1),
+                1,
+            );
+        }
+        stats.compute_dispatches += 1;
+
+        let visible = [vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+            .dst_stage_mask(
+                vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            )
+            .dst_access_mask(vk::AccessFlags2::SHADER_READ)];
+        // SAFETY: 向自有命令缓冲区录制命令。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().memory_barriers(&visible),
+            );
+        }
+        Ok(())
+    }
+
+    /// 将模糊后的全分辨率纹理合成回目标矩形区域。
+    #[allow(clippy::too_many_arguments)]
+    fn composite_backdrop(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        stats: &mut FrameStats,
+        cmd: vk::CommandBuffer,
+        request: &BackdropRequest,
+        width: u32,
+        height: u32,
+        color_image: vk::Image,
+        color_view: vk::ImageView,
+        internal_target_layout: Option<&mut vk::ImageLayout>,
+        descriptor_set: vk::DescriptorSet,
+        backdrop_pipeline: vk::Pipeline,
+    ) {
+        // `request.radius` 表示 Dual-Kawase 模糊半径，`request.corner_radii` 才是四角圆角半径；
+        // 不再将全零圆角误回退为模糊半径，避免直角或小圆角背板被错误裁切。
+        let push = BackdropCompositePush {
+            rect: request.rect,
+            radii: request.corner_radii,
+            tint_color: request.tint_color,
+            params: [
+                request.luminosity_opacity,
+                request.noise_opacity,
+                request.saturation,
+                0.0,
+            ],
+        };
+        let to_attachment = [image_barrier(
+            color_image,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::SHADER_READ,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            false,
+        )];
+        // SAFETY: 处于录制状态且目标图像由本帧独占。
+        unsafe {
+            let device = &gpu.device;
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_attachment),
+            );
+            let color_attachment = [vk::RenderingAttachmentInfo::default()
+                .image_view(color_view)
+                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::LOAD)
+                .store_op(vk::AttachmentStoreOp::STORE)];
+            let area = vk::Rect2D {
+                offset: vk::Offset2D { x: 0, y: 0 },
+                extent: vk::Extent2D { width, height },
+            };
+            device.cmd_begin_rendering(
+                cmd,
+                &vk::RenderingInfo::default()
+                    .render_area(area)
+                    .layer_count(1)
+                    .color_attachments(&color_attachment),
+            );
+            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, backdrop_pipeline);
+            device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipelines.blur_layout,
+                0,
+                &[descriptor_set],
+                &[],
+            );
+            device.cmd_push_constants(
+                cmd,
+                pipelines.blur_layout,
+                vk::ShaderStageFlags::COMPUTE
+                    | vk::ShaderStageFlags::VERTEX
+                    | vk::ShaderStageFlags::FRAGMENT,
+                0,
+                bytemuck::bytes_of(&push),
+            );
+            let viewport = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: width as f32,
+                height: height as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            device.cmd_set_viewport(cmd, 0, &[viewport]);
+            device.cmd_set_scissor(cmd, 0, &[area]);
+            device.cmd_draw(cmd, 3, 1, 0, 0);
+            device.cmd_end_rendering(cmd);
+        }
+        stats.draw_calls += 1;
+        if self.using_backdrop_scratch {
+            if let Some(scratch) = &mut self.backdrop_scratch {
+                scratch.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+            }
+        } else if let Some(layout) = internal_target_layout {
+            *layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BackdropBlurPipeline, BackdropRequest, BlurTargets, MAX_BACKDROP_TIERS, backdrop_blur_plan,
+        backdrop_overlay_split_tiers, backdrop_overlay_split_z, blur_bucket_dim, blur_uv_rect,
+        capped_blur_output_extent,
+    };
+    use crate::texture_blur::{TextureBlurParams, TextureBlurPlan};
+
+    #[test]
+    fn backdrop_overlay_split_z_picks_lowest_positive_overlay_threshold() {
+        assert_eq!(backdrop_overlay_split_z(&[]), None);
+        let zero_only = [BackdropRequest::default()];
+        assert_eq!(backdrop_overlay_split_z(&zero_only), None);
+
+        let mixed = [
+            BackdropRequest {
+                split_z: 1132,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 0,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 1100,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(backdrop_overlay_split_z(&mixed), Some(1100));
+    }
+
+    #[test]
+    fn backdrop_overlay_split_tiers_deduplicates_sorts_and_caps_at_four() {
+        let reqs = [
+            BackdropRequest {
+                split_z: 1200,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 0,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 900,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 900,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 1300,
+                ..Default::default()
+            },
+            BackdropRequest {
+                split_z: 1400,
+                ..Default::default()
+            },
+        ];
+        let (tiers, count) = backdrop_overlay_split_tiers(&reqs);
+        assert_eq!(count, MAX_BACKDROP_TIERS);
+        assert_eq!(tiers, [900, 1100, 1200, 1300]);
+    }
+
+    #[test]
+    fn backdrop_blur_plan_scales_levels_and_keeps_offsets_alias_free() {
+        let (lvl0, off0) = backdrop_blur_plan(0.0, 1920, 1080);
+        assert!((2..=3).contains(&lvl0));
+        assert!((0.5..=1.75).contains(&off0));
+
+        let (lvl20, off20) = backdrop_blur_plan(20.0, 1920, 1080);
+        assert_eq!(lvl20, 4);
+        assert!((0.5..=1.75).contains(&off20));
+
+        let (lvl30, off30) = backdrop_blur_plan(30.0, 1920, 1080);
+        assert_eq!(lvl30, 5);
+        assert!((0.5..=1.75).contains(&off30));
+
+        // 极小目标受限于分辨率上限时仍必须保持合法级数与安全偏移。
+        let (lvl_tiny, off_tiny) = backdrop_blur_plan(20.0, 8, 8);
+        assert_eq!(lvl_tiny, 2);
+        assert!((0.5..=1.75).contains(&off_tiny));
+    }
+
+    #[test]
+    fn capped_blur_output_extent_preserves_aspect_ratio_and_caps_long_edge() {
+        assert_eq!(capped_blur_output_extent(3840, 2160), (512, 288));
+        assert_eq!(capped_blur_output_extent(2160, 3840), (288, 512));
+        assert_eq!(capped_blur_output_extent(7680, 4320), (512, 288));
+        assert_eq!(capped_blur_output_extent(400, 300), (400, 300));
+        assert_eq!(capped_blur_output_extent(512, 512), (512, 512));
+        assert_eq!(capped_blur_output_extent(0, 0), (1, 1));
+    }
+
+    #[test]
+    fn blur_bucket_alignment_and_uv_rect_are_consistent() {
+        assert_eq!(blur_bucket_dim(0), 256);
+        assert_eq!(blur_bucket_dim(1), 256);
+        assert_eq!(blur_bucket_dim(256), 256);
+        assert_eq!(blur_bucket_dim(257), 512);
+        assert_eq!(blur_bucket_dim(1100), 1280);
+        assert_eq!(blur_bucket_dim(1280), 1280);
+
+        let uv = blur_uv_rect((640, 360), (1280, 512));
+        assert_eq!(uv[0], 0.0);
+        assert_eq!(uv[1], 0.0);
+        assert!((uv[2] - 0.5).abs() < 1e-6);
+        assert!((uv[3] - (360.0 / 512.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn blur_targets_compile_graph_succeeds_with_three_passes() {
+        let graph = BlurTargets::compile_graph();
+        assert_eq!(graph.passes.len(), 3);
+        assert!(!graph.lifetimes.is_empty());
+    }
+
+    #[test]
+    fn pending_texture_blur_coalesces_by_destination_slot() {
+        let mut pipeline = BackdropBlurPipeline::new();
+        assert_eq!(pipeline.pool_creation_count(), 0);
+        assert!(!pipeline.is_using_scratch());
+
+        let plan_a = TextureBlurPlan::compute(256, 256, TextureBlurParams::new(8.0));
+        let plan_b = TextureBlurPlan::compute(256, 256, TextureBlurParams::new(16.0));
+        let plan_c = TextureBlurPlan::compute(128, 128, TextureBlurParams::new(6.0));
+
+        // 首次写入目标槽位 60（新建），随后同一帧覆盖为新源槽位 51（复用）须保留 `dst_newly_created = true`。
+        pipeline.enqueue_texture_blur(50, 60, plan_a, true);
+        pipeline.enqueue_texture_blur(51, 60, plan_b.clone(), false);
+        pipeline.enqueue_texture_blur(52, 61, plan_c, false);
+
+        assert_eq!(pipeline.pending_texture_blurs.len(), 2);
+        let merged = &pipeline.pending_texture_blurs[0];
+        assert_eq!(merged.dst_slot, 60);
+        assert_eq!(merged.source_slot, 51);
+        assert_eq!(merged.plan.steps.len(), plan_b.steps.len());
+        assert!(merged.dst_newly_created);
+
+        let second = &pipeline.pending_texture_blurs[1];
+        assert_eq!(second.dst_slot, 61);
+        assert_eq!(second.source_slot, 52);
+        assert!(!second.dst_newly_created);
+    }
+}
