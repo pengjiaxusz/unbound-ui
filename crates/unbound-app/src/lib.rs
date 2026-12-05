@@ -9425,6 +9425,8 @@ pub struct FrameReport {
     pub bc7_fallback_active: bool,
     /// 本帧待窗口运行器执行的 BC7 图集与独立纹理 GPU 操作队列。
     pub bc7_ops: Vec<Bc7GpuOp>,
+    /// 本帧待窗口运行器执行的固定格 RGBA8 瓦片图集 GPU 操作队列。
+    pub tile_atlas_ops: Vec<TileAtlasOp>,
 }
 
 /// 单层已展开上下文菜单面板的布局与交互反解快照。
@@ -14457,6 +14459,7 @@ impl<A: Application> AppRuntime<A> {
                 bc7_eviction_count: self.asset_hub.bc7_eviction_count(),
                 bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
                 bc7_ops: self.asset_hub.take_bc7_ops(),
+                tile_atlas_ops: self.asset_hub.take_tile_atlas_ops(),
             };
         }
 
@@ -15139,6 +15142,7 @@ impl<A: Application> AppRuntime<A> {
             bc7_eviction_count: self.asset_hub.bc7_eviction_count(),
             bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
             bc7_ops: self.asset_hub.take_bc7_ops(),
+            tile_atlas_ops: self.asset_hub.take_tile_atlas_ops(),
         }
     }
 
@@ -18842,6 +18846,11 @@ impl<A: Application> AppRuntime<A> {
                                         resolved.push(mapped);
                                     }
                                 }
+                            }
+                            CanvasTileTexture::BindlessSlot(slot) => {
+                                let mut mapped = *tile;
+                                mapped.texture = CanvasTileTexture::BindlessSlot(slot);
+                                resolved.push(mapped);
                             }
                         }
                     }

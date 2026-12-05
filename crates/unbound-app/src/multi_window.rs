@@ -45,8 +45,8 @@ use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult};
 use crate::window_runner::TrayMenuWindowSurface;
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
-    ExternalTextureOp, ImeUpdate, Modifiers as AppModifiers, ThemeKind, VideoSurfaceOp,
-    WindowCommand,
+    ExternalTextureOp, ImeUpdate, Modifiers as AppModifiers, ThemeKind, TileAtlasOp,
+    VideoSurfaceOp, WindowCommand,
 };
 use unbound_widgets::ContextKey;
 use unbound_widgets::context_menu::ContextMenuState;
@@ -1381,6 +1381,73 @@ impl<A: Application> WindowContext<A> {
         }
     }
 
+    fn process_tile_atlas_ops(&mut self, ops: Vec<TileAtlasOp>, window: &NativeWindow) {
+        if ops.is_empty() {
+            return;
+        }
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        let mut needs_redraw = false;
+
+        for op in ops {
+            match op {
+                TileAtlasOp::CreatePage {
+                    page_id,
+                    layout,
+                    srgb,
+                } => match renderer.create_tile_atlas_page(page_id, layout, srgb) {
+                    Ok(slot) => {
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_tile_atlas_page_slot(page_id, Ok(slot));
+                        needs_redraw = true;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[unbound-app] Could not create tile atlas page {page_id}: {error:?}"
+                        );
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_tile_atlas_page_slot(page_id, Err(format!("{error:?}")));
+                        needs_redraw = true;
+                    }
+                },
+                TileAtlasOp::UploadCell {
+                    page_id,
+                    cell_index,
+                    x,
+                    y,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    if let Err(error) = renderer
+                        .stage_tile_atlas_cell(page_id, cell_index, x, y, width, height, rgba)
+                    {
+                        eprintln!(
+                            "[unbound-app] Could not stage tile atlas cell {cell_index} on page {page_id} ({x}, {y}, {width}x{height}): {error:?}"
+                        );
+                    } else {
+                        needs_redraw = true;
+                    }
+                }
+                TileAtlasOp::DestroyPage { page_id } => {
+                    if let Err(error) = renderer.destroy_tile_atlas_page(page_id) {
+                        eprintln!(
+                            "[unbound-app] Could not destroy tile atlas page {page_id}: {error:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        if needs_redraw {
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+    }
+
     /// 严格按“先停用交换链与表面、再释放窗口级 `Renderer`”的顺序回收本窗口 GPU 资源。
     pub fn destroy_vulkan(&mut self) {
         self.external_gpu_slots.clear();
@@ -1393,7 +1460,11 @@ impl<A: Application> WindowContext<A> {
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
         self.runtime.invalidate_all_viewport_3d_slots();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+        self.runtime
+            .asset_hub_mut()
+            .set_tile_atlas_gpu_backed(false);
         let renderer = self.renderer.take();
         let swapchain = self.swapchain.take();
         let surface = self.surface.take();
@@ -4380,6 +4451,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .runtime
                 .asset_hub_mut()
                 .invalidate_all_bc7_pages();
+            slot.context
+                .runtime
+                .asset_hub_mut()
+                .invalidate_all_tile_atlas();
             slot.context.runtime.invalidate();
         }
     }
@@ -4496,6 +4571,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let bc7_caps = renderer.compressed_texture_capabilities();
         ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+        ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
         ctx.runtime
             .asset_hub_mut()
             .set_video_upload_tier(renderer.video_upload_capabilities().active_tier);
@@ -4541,7 +4617,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             ctx.runtime.asset_hub_mut().invalidate_all_video_surfaces();
             ctx.runtime.invalidate_all_viewport_3d_slots();
             ctx.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+            ctx.runtime.asset_hub_mut().invalidate_all_tile_atlas();
             ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+            ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(false);
             ctx.runtime.invalidate();
             let renderer = ctx.renderer.take();
             let swapchain = ctx.swapchain.take();
@@ -4727,6 +4805,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let bc7_caps = renderer.compressed_texture_capabilities();
         ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+        ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
         ctx.swapchain = Some(swapchain);
         if self.video_zero_copy_demoted {
             renderer.demote_video_upload_to_async_staging();
@@ -6549,6 +6628,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             let backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
             ctx.sync_viewports_3d(&report.viewports_3d, window);
             ctx.process_bc7_ops(report.bc7_ops, window);
+            ctx.process_tile_atlas_ops(report.tile_atlas_ops, window);
             backfilled
         } else {
             false

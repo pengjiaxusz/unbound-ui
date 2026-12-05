@@ -38,6 +38,7 @@ use crate::pipeline::{
 };
 use crate::pool::{PersistentPool, PoolHandle};
 use crate::ring::TransientRing;
+use crate::tile_atlas::{TileAtlasConfig, TileAtlasLayout, TileAtlasManager};
 
 /// 完整 64 位键所需的基数位趟数（每趟 8 位）。
 const RADIX_PASSES: u32 = 8;
@@ -1515,6 +1516,7 @@ pub struct Renderer {
     viewport_pass_dispatches: u32,
     /// 动态多页 BC7 图集与持久化异步 Staging 上传管理器。
     bc7_atlas: Bc7AtlasManager,
+    tile_atlas: TileAtlasManager,
     /// 若已设置，则渲染到外部拥有的颜色附件。
     /// 借用的颜色附件：图像句柄、视图与尺寸。
     ///
@@ -1878,6 +1880,7 @@ impl Renderer {
 
         let ring = TransientRing::new(ring_bytes as u32, gpu.frames_in_flight());
         let bc7_atlas = Bc7AtlasManager::new(frames.len());
+        let tile_atlas = TileAtlasManager::new(TileAtlasConfig::default(), frames.len());
 
         let mut renderer = Self {
             gpu,
@@ -1935,6 +1938,7 @@ impl Renderer {
             deferred_viewport_destroys: DeferredDestroyQueue::new(),
             viewport_pass_dispatches: 0,
             bc7_atlas,
+            tile_atlas,
             external_color: None,
             backdrop_scratch: None,
             deferred_scratch_destroys: DeferredDestroyQueue::new(),
@@ -2274,6 +2278,8 @@ impl Renderer {
         self.reclaim_deferred_viewports(completed_generation);
         self.promote_pending_viewport_attachments()?;
         self.bc7_atlas
+            .reclaim_deferred(&self.gpu, &mut self.external_slots, completed_generation);
+        self.tile_atlas
             .reclaim_deferred(&self.gpu, &mut self.external_slots, completed_generation);
         self.sync_lut_slot(frame_slot)?;
         {
@@ -2621,6 +2627,13 @@ impl Renderer {
         }
         // ---- 0. BC7 异步 Staging 批量上传与帧内零拷贝纹理模糊 ----------------
         self.bc7_atlas.record_pending_uploads(
+            &self.gpu,
+            cmd,
+            frame_slot,
+            self.frame_index,
+            self.frames.len() as u32,
+        )?;
+        self.tile_atlas.record_pending_uploads(
             &self.gpu,
             cmd,
             frame_slot,
@@ -4735,6 +4748,72 @@ impl Renderer {
         self.bc7_atlas.deferred_destroy_count()
     }
 
+    /// 按显式几何布局创建一张固定格 RGBA8 瓦片图集页并绑定到外部 Bindless 槽位。
+    ///
+    /// # Errors
+    /// 当布局非法、`page_id` 已存在、外部槽位已满或底层 Vulkan 分配失败时返回 [`GpuError`]。
+    pub fn create_tile_atlas_page(
+        &mut self,
+        page_id: u32,
+        layout: TileAtlasLayout,
+        srgb: bool,
+    ) -> Result<u32, GpuError> {
+        self.tile_atlas.create_page_with_layout(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            page_id,
+            layout,
+            srgb,
+        )
+    }
+
+    /// 将固定格 RGBA8 瓦片子区域像素加入下一帧异步 Staging 上传队列（零额外拷贝）。
+    ///
+    /// # Errors
+    /// 当 `page_id` 不存在、`cell_index` 越界、子区域越界或字节长度不匹配时返回
+    /// [`GpuError::InvalidArgument`]。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_tile_atlas_cell(
+        &mut self,
+        page_id: u32,
+        cell_index: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), GpuError> {
+        self.tile_atlas
+            .stage_cell_subrect_rgba8(page_id, cell_index, x, y, width, height, rgba)
+    }
+
+    /// 立即解除指定 RGBA8 瓦片图集页的 Bindless 绑定并将底层图像与槽位推入延迟销毁队列。
+    ///
+    /// # Errors
+    /// 当 `page_id` 不存在或解绑描述符失败时返回 [`GpuError`]。
+    pub fn destroy_tile_atlas_page(&mut self, page_id: u32) -> Result<(), GpuError> {
+        self.tile_atlas.destroy_page(
+            &self.gpu,
+            &self.pipelines,
+            page_id,
+            self.frame_index,
+            self.frames.len() as u32,
+        )
+    }
+
+    /// 当前活跃的 RGBA8 瓦片图集页数量。
+    #[must_use]
+    pub fn tile_atlas_active_page_count(&self) -> usize {
+        self.tile_atlas.active_page_count()
+    }
+
+    /// 当前所有活跃 RGBA8 瓦片图集页占用的估算显存字节数。
+    #[must_use]
+    pub fn tile_atlas_vram_bytes(&self) -> u64 {
+        self.tile_atlas.vram_bytes()
+    }
+
     /// 将指定视口子矩形（`x, y, width, height`）内的离屏颜色缓冲像素回读为紧凑 BGRA8 字节数组。
     ///
     /// 供下游渲染工具的 `读取原生视口交换链区域诊断` 与像素拾取器（Pixel Picker）调用。
@@ -5804,9 +5883,10 @@ impl Renderer {
                 // SAFETY: 设备已空闲，可立即排空全部延迟销毁对象。
                 unsafe { texture.destroy(gpu) };
             });
-            // SAFETY: 设备已空闲，排空并释放全部 BC7 图集页、独立纹理、延迟队列与 Staging 环缓冲。
+            // SAFETY: 设备已空闲，排空并释放全部 BC7 与 RGBA8 瓦片图集页、独立纹理、延迟队列与 Staging 环缓冲。
             unsafe {
                 this.bc7_atlas.destroy_all(gpu);
+                this.tile_atlas.destroy_all(gpu);
             }
         }
         // SAFETY: 设备已空闲且 `self` 正在被消费。
