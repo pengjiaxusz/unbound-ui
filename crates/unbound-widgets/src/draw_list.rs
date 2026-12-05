@@ -625,6 +625,9 @@ pub enum CanvasTileTexture {
     External(u64),
     /// 异步资源图集句柄（`AssetId.0`；在 `unbound-app` 运行时解析为图集页与子区域 UV）。
     Asset(u64),
+    /// 已绑定的 GPU Bindless 纹理槽位索引（如 `TileAtlasPool` 返回的 `bindless_slot`），
+    /// 直接透传给渲染管线而无需二次句柄解析。
+    BindlessSlot(u32),
 }
 
 /// 单张画布瓦片的直通绘制描述符（ADR-0020 / ADR-0063）。
@@ -678,6 +681,24 @@ impl CanvasTileDraw {
     pub const fn asset(asset_id: u64, rect: Rect, uv_rect: [f32; 4]) -> Self {
         Self {
             texture: CanvasTileTexture::Asset(asset_id),
+            rect,
+            uv_rect,
+            halo_uv: false,
+            transform: None,
+            filter: ExternalTextureFilter::Bilinear,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            opacity: 1.0,
+            is_fallback: false,
+            stale_dim_rgba: None,
+        }
+    }
+
+    /// 构造直接指向已绑定 GPU Bindless 槽位的瓦片绘制描述符（默认 `halo_uv = false`）。
+    #[must_use]
+    pub const fn bindless_slot(slot: u32, rect: Rect, uv_rect: [f32; 4]) -> Self {
+        Self {
+            texture: CanvasTileTexture::BindlessSlot(slot),
             rect,
             uv_rect,
             halo_uv: false,
@@ -1619,7 +1640,7 @@ fn emit_draw_list_glyph_quads(
 
 /// 将 [`CanvasTileDraw`] 瓦片直通列表直接批量发射为 [`WidgetOutput`]（零 Taffy 子节点开销）。
 ///
-/// - 仅发射已解析的 [`CanvasTileTexture::External`] 槽位（未解析的 [`CanvasTileTexture::Asset`] 在纯控件层安全跳过）；
+/// - 发射已解析的 [`CanvasTileTexture::External`] 与 [`CanvasTileTexture::BindlessSlot`] 槽位（未解析的 [`CanvasTileTexture::Asset`] 在纯控件层安全跳过）；
 /// - 携带 `stale_dim_rgba: Some(rgba)`（且 `rgba[3] > 0`）的瓦片会在同一变换与裁剪作用域下叠加一层 `z_base + 1` 的半透明暗罩。
 #[must_use]
 pub fn emit_canvas_tile_layer(
@@ -1646,8 +1667,15 @@ pub fn emit_canvas_tile_layer(
     let origin = bounds.origin;
     let dim_z = z_base.saturating_add(1);
     for tile in tiles {
-        let CanvasTileTexture::External(handle) = tile.texture else {
-            continue;
+        let tex_slot = match tile.texture {
+            CanvasTileTexture::External(handle) => {
+                let Ok(slot) = u32::try_from(handle) else {
+                    continue;
+                };
+                slot
+            }
+            CanvasTileTexture::BindlessSlot(slot) => slot,
+            CanvasTileTexture::Asset(_) => continue,
         };
         let clamped_opacity = if tile.opacity.is_finite() {
             tile.opacity.clamp(0.0, 1.0)
@@ -1657,9 +1685,6 @@ pub fn emit_canvas_tile_layer(
         if tile.rect.width() <= 0.0 || tile.rect.height() <= 0.0 || clamped_opacity <= 0.0 {
             continue;
         }
-        let Ok(tex_slot) = u32::try_from(handle) else {
-            continue;
-        };
         let [u0, v0, u1, v1] = sanitize_uv_rect(tile.uv_rect);
         let world_rect = Rect::new(
             origin.x + tile.rect.origin.x,
@@ -2400,6 +2425,22 @@ mod tests {
             collector.payloads[1].image_filter(),
             ExternalTextureFilter::Bicubic
         );
+    }
+
+    #[test]
+    fn canvas_tile_layer_emits_bindless_slot_directly_as_image_primitive() {
+        let bounds = Rect::new(10.0, 20.0, 1024.0, 1024.0);
+        let uv = [0.002, 0.004, 0.248, 0.250];
+        let tile = CanvasTileDraw::bindless_slot(64, Rect::new(0.0, 0.0, 512.0, 512.0), uv);
+        assert!(!tile.halo_uv);
+        assert_eq!(tile.texture, CanvasTileTexture::BindlessSlot(64));
+
+        let output = emit_canvas_tile_layer(bounds, &[tile], 42, false);
+        assert_eq!(output.primitives.len(), 1);
+        assert_eq!(output.payloads.len(), 1);
+        assert_eq!(output.primitives[0].prim_type(), PrimType::Image);
+        assert_eq!(output.primitives[0].border_token_or_tex, 64);
+        assert!(!output.payloads[0].image_has_halo_uv());
     }
 
     #[test]

@@ -39,7 +39,7 @@ use crate::control_plane::{
 use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMenuRenderFrame};
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, ExternalTextureHandle, ExternalTextureOp, ImeUpdate,
-    Modifiers as AppModifiers, ThemeKind, VideoSurfaceOp,
+    Modifiers as AppModifiers, ThemeKind, TileAtlasOp, VideoSurfaceOp,
 };
 
 /// 按表面能力解析交换链合成方式。
@@ -2182,6 +2182,73 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     /// 同步独立 DevTools 窗口生命周期：退出 `Undocked` 或关闭检查器时销毁表面并请求关闭原生窗口。
+    fn process_tile_atlas_ops(&mut self, ops: Vec<TileAtlasOp>, window: &NativeWindow) {
+        if ops.is_empty() {
+            return;
+        }
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        let mut needs_redraw = false;
+
+        for op in ops {
+            match op {
+                TileAtlasOp::CreatePage {
+                    page_id,
+                    layout,
+                    srgb,
+                } => match renderer.create_tile_atlas_page(page_id, layout, srgb) {
+                    Ok(slot) => {
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_tile_atlas_page_slot(page_id, Ok(slot));
+                        needs_redraw = true;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[unbound-app] Could not create tile atlas page {page_id}: {error:?}"
+                        );
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_tile_atlas_page_slot(page_id, Err(format!("{error:?}")));
+                        needs_redraw = true;
+                    }
+                },
+                TileAtlasOp::UploadCell {
+                    page_id,
+                    cell_index,
+                    x,
+                    y,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    if let Err(error) = renderer
+                        .stage_tile_atlas_cell(page_id, cell_index, x, y, width, height, rgba)
+                    {
+                        eprintln!(
+                            "[unbound-app] Could not stage tile atlas cell {cell_index} on page {page_id} ({x}, {y}, {width}x{height}): {error:?}"
+                        );
+                    } else {
+                        needs_redraw = true;
+                    }
+                }
+                TileAtlasOp::DestroyPage { page_id } => {
+                    if let Err(error) = renderer.destroy_tile_atlas_page(page_id) {
+                        eprintln!(
+                            "[unbound-app] Could not destroy tile atlas page {page_id}: {error:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        if needs_redraw {
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+    }
+
     fn sync_devtools_window_lifecycle(&mut self) {
         if !self.runtime.devtools_wants_undocked_window() {
             self.devtools_window_pending = false;
@@ -2218,7 +2285,11 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
         self.runtime.invalidate_all_viewport_3d_slots();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+        self.runtime
+            .asset_hub_mut()
+            .set_tile_atlas_gpu_backed(false);
         let renderer = self.renderer.take();
         let swapchain = self.swapchain.take();
         let surface = self.surface.take();
@@ -2293,7 +2364,11 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
         self.runtime.invalidate_all_viewport_3d_slots();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+        self.runtime
+            .asset_hub_mut()
+            .set_tile_atlas_gpu_backed(false);
         let renderer = self.renderer.take();
         let swapchain = self.swapchain.take();
         let surface = self.surface.take();
@@ -2392,6 +2467,7 @@ impl<A: Application> WindowedRunner<A> {
                 let bc7_caps = renderer.compressed_texture_capabilities();
                 self.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
                 self.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+                self.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
                 self.renderer = Some(renderer);
                 self.swapchain = Some(swapchain);
                 self.surface = Some(surface);
@@ -2655,6 +2731,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         let bc7_caps = renderer.compressed_texture_capabilities();
         self.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         self.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+        self.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
         self.atlases = Some(atlases);
         self.swapchain = Some(swapchain);
         let video_tier = renderer.video_upload_capabilities().active_tier;
@@ -3354,6 +3431,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
         self.sync_viewports_3d(&report.viewports_3d, window);
         self.process_bc7_ops(report.bc7_ops, window);
+        self.process_tile_atlas_ops(report.tile_atlas_ops, window);
 
         let mut frame_presented = false;
         if let (Some(renderer), Some(atlases)) = (&mut self.renderer, &self.atlases) {

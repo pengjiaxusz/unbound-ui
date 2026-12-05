@@ -25,6 +25,7 @@ use unbound_widgets::{ImageAssetResolver, ResolvedImage};
 
 use crate::DirtyFlags;
 use crate::bc7_assets::{Bc7AssetPool, Bc7GpuOp, CompressedAssetState};
+use crate::tile_assets::{TileAtlasOp, TileAtlasPool};
 use crate::video::{
     VideoSurfaceHandle, VideoSurfaceManager, VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState,
 };
@@ -254,6 +255,7 @@ pub struct AssetHub {
     slot_generations: FxHashMap<u32, u64>,
     video_surfaces: VideoSurfaceManager,
     bc7: Bc7AssetPool,
+    tile_atlas: TileAtlasPool,
 }
 
 impl std::fmt::Debug for AssetHub {
@@ -295,6 +297,7 @@ impl AssetHub {
             slot_generations: FxHashMap::default(),
             video_surfaces: VideoSurfaceManager::new(),
             bc7: Bc7AssetPool::new(),
+            tile_atlas: TileAtlasPool::default(),
         }
     }
 
@@ -348,6 +351,10 @@ impl AssetHub {
             dirty = dirty.merge(DirtyFlags::PAINT);
         }
         dirty = dirty.merge(self.bc7.poll_frame());
+        let _ = self.tile_atlas.advance_frame();
+        if self.tile_atlas.take_dirty() {
+            dirty = dirty.merge(DirtyFlags::PAINT);
+        }
         dirty
     }
 
@@ -968,6 +975,37 @@ impl AssetHub {
         self.bc7.invalidate_all_pages();
     }
 
+    /// 只读访问内置固定格 RGBA8 瓦片图集池。
+    #[must_use]
+    pub const fn tile_atlas(&self) -> &TileAtlasPool {
+        &self.tile_atlas
+    }
+
+    /// 可变访问内置固定格 RGBA8 瓦片图集池。
+    pub fn tile_atlas_mut(&mut self) -> &mut TileAtlasPool {
+        &mut self.tile_atlas
+    }
+
+    /// 标记固定格 RGBA8 瓦片图集池是否已挂载真实 GPU 渲染器。
+    pub fn set_tile_atlas_gpu_backed(&mut self, gpu_backed: bool) {
+        self.tile_atlas.set_gpu_backed(gpu_backed);
+    }
+
+    /// 取出并清空本帧待由窗口运行器执行的固定格 RGBA8 瓦片图集 GPU 操作队列。
+    pub fn take_tile_atlas_ops(&mut self) -> Vec<TileAtlasOp> {
+        self.tile_atlas.take_ops()
+    }
+
+    /// 由窗口运行器回写固定格 RGBA8 瓦片图集页的 GPU Bindless 槽位绑定结果。
+    pub fn commit_tile_atlas_page_slot(&mut self, page_id: u32, slot: Result<u32, String>) {
+        self.tile_atlas.commit_page_slot(page_id, slot);
+    }
+
+    /// 在设备丢失恢复或销毁 Vulkan 上下文时清空全部固定格 RGBA8 瓦片图集页与槽位绑定。
+    pub fn invalidate_all_tile_atlas(&mut self) {
+        self.tile_atlas.invalidate_all();
+    }
+
     /// 当前已使用的共享 RGBA8 内部图集页数量（`0..=EXTERNAL_TEXTURE_BASE`）。
     #[must_use]
     pub const fn rgba_atlas_pages(&self) -> u32 {
@@ -1005,6 +1043,7 @@ impl AssetHub {
             });
         rgba_atlas_bytes
             .saturating_add(self.bc7.vram_bytes())
+            .saturating_add(self.tile_atlas.vram_bytes())
             .saturating_add(self.video_surfaces.metrics().vram_bytes)
             .saturating_add(external_bytes)
     }
@@ -1327,5 +1366,64 @@ mod tests {
                 address_mode: TextureAddressMode::ClampToEdge,
             }]
         );
+    }
+
+    #[test]
+    fn tile_atlas_ops_commit_and_invalidate_flow_through_asset_hub() {
+        use crate::tile_assets::TileAtlasEntryState;
+
+        let mut hub = AssetHub::new();
+        hub.set_tile_atlas_gpu_backed(true);
+
+        let cell_bytes = hub.tile_atlas().layout().cell_byte_len();
+        let handle = hub
+            .tile_atlas_mut()
+            .upload_tile(vec![0x55u8; cell_bytes])
+            .expect("upload tile into asset hub pool");
+        assert!(matches!(
+            hub.tile_atlas().state(handle),
+            Some(TileAtlasEntryState::PendingPage {
+                page_id: 0,
+                cell_index: 0
+            })
+        ));
+        assert!(hub.tile_atlas().resolve(handle).is_none());
+
+        let ops = hub.take_tile_atlas_ops();
+        assert_eq!(ops.len(), 2);
+        assert!(matches!(
+            ops[0],
+            TileAtlasOp::CreatePage {
+                page_id: 0,
+                srgb: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            ops[1],
+            TileAtlasOp::UploadCell {
+                page_id: 0,
+                cell_index: 0,
+                ..
+            }
+        ));
+        assert!(hub.take_tile_atlas_ops().is_empty());
+
+        hub.commit_tile_atlas_page_slot(0, Ok(72));
+        let resolved = hub
+            .tile_atlas()
+            .resolve(handle)
+            .expect("tile resolves after slot commit");
+        assert_eq!(resolved.bindless_slot, 72);
+        assert_eq!(resolved.page_id, 0);
+        assert_eq!(resolved.cell_index, 0);
+
+        hub.invalidate_all_tile_atlas();
+        assert!(hub.tile_atlas().resolve(handle).is_none());
+        assert_eq!(
+            hub.tile_atlas().state(handle),
+            Some(TileAtlasEntryState::Evicted)
+        );
+        assert!(hub.take_tile_atlas_ops().is_empty());
     }
 }

@@ -778,18 +778,20 @@ struct TileAtlasImage {
     view: vk::ImageView,
     width: u32,
     height: u32,
+    layout: TileAtlasLayout,
     bindless_slot: u32,
-    layout: vk::ImageLayout,
+    image_layout: vk::ImageLayout,
 }
 
 impl TileAtlasImage {
     fn create(
         gpu: &Gpu,
-        width: u32,
-        height: u32,
+        layout: TileAtlasLayout,
         format: vk::Format,
         bindless_slot: u32,
     ) -> Result<Self, GpuError> {
+        let width = layout.page_px();
+        let height = width;
         // SAFETY: 顺序创建图像、设备本地显存与图像视图；任一步骤失败均完整回滚。
         unsafe {
             let device = &gpu.device;
@@ -867,8 +869,9 @@ impl TileAtlasImage {
                 view,
                 width,
                 height,
+                layout,
                 bindless_slot,
-                layout: vk::ImageLayout::UNDEFINED,
+                image_layout: vk::ImageLayout::UNDEFINED,
             })
         }
     }
@@ -970,25 +973,30 @@ impl TileAtlasManager {
     }
 
     #[inline]
-    const fn vk_format(&self) -> vk::Format {
-        if self.config.srgb {
+    const fn vk_format_for_srgb(srgb: bool) -> vk::Format {
+        if srgb {
             vk::Format::R8G8B8A8_SRGB
         } else {
             vk::Format::R8G8B8A8_UNORM
         }
     }
 
-    /// 按需创建一张新的固定格 RGBA8 瓦片图集页，分配 1 个外部 Bindless 槽位并入队异步整页清零。
+    /// 按显式几何布局与色彩空间创建一张新的固定格 RGBA8 瓦片图集页，分配 1 个外部 Bindless 槽位
+    /// 并入队异步整页清零。
     ///
     /// # Errors
-    /// 当 `page_id` 已存在、外部 Bindless 槽位耗尽或底层 Vulkan 分配失败时返回 [`GpuError`]。
-    pub fn create_page(
+    /// 当 `layout` 非法、`page_id` 已存在、外部 Bindless 槽位耗尽或底层 Vulkan 分配失败时返回
+    /// [`GpuError`]。
+    pub fn create_page_with_layout(
         &mut self,
         gpu: &Gpu,
         pipelines: &Pipelines,
         external_slots: &mut ExternalTextureSlots,
         page_id: u32,
+        layout: TileAtlasLayout,
+        srgb: bool,
     ) -> Result<u32, GpuError> {
+        let layout = TileAtlasLayout::custom(layout.tile_px, layout.halo_px, layout.grid_dim)?;
         if self.pages.contains_key(&page_id) {
             return Err(GpuError::InvalidArgument(format!(
                 "RGBA8 tile atlas page {page_id} already exists"
@@ -1000,8 +1008,9 @@ impl TileAtlasManager {
                 crate::pipeline::EXTERNAL_TEXTURE_SLOTS
             ))
         })?;
-        let page_px = self.config.layout.page_px();
-        let image = match TileAtlasImage::create(gpu, page_px, page_px, self.vk_format(), slot) {
+        let page_px = layout.page_px();
+        let format = Self::vk_format_for_srgb(srgb);
+        let image = match TileAtlasImage::create(gpu, layout, format, slot) {
             Ok(img) => img,
             Err(err) => {
                 external_slots.release(slot);
@@ -1016,7 +1025,7 @@ impl TileAtlasManager {
             return Err(err);
         }
         self.pages.insert(page_id, image);
-        let page_bytes = usize::try_from(self.config.layout.page_vram_bytes()).map_err(|_| {
+        let page_bytes = usize::try_from(layout.page_vram_bytes()).map_err(|_| {
             GpuError::Allocation("RGBA8 tile atlas page byte size overflows usize".into())
         })?;
         self.pending_uploads.push(PendingTileUpload {
@@ -1032,10 +1041,33 @@ impl TileAtlasManager {
         Ok(slot)
     }
 
-    /// 将单个固定格的 RGBA8 像素数据加入下一帧异步 Staging 子区域上传队列（支持原地覆写旧格）。
+    /// 按管理器默认布局创建一张新的固定格 RGBA8 瓦片图集页，分配 1 个外部 Bindless 槽位并入队异步整页清零。
     ///
     /// # Errors
-    /// 当 `page_id` 不存在、`cell_index` 越界或字节长度与单格物理尺寸不匹配时返回
+    /// 当 `page_id` 已存在、外部 Bindless 槽位耗尽或底层 Vulkan 分配失败时返回 [`GpuError`]。
+    pub fn create_page(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
+        page_id: u32,
+    ) -> Result<u32, GpuError> {
+        self.create_page_with_layout(
+            gpu,
+            pipelines,
+            external_slots,
+            page_id,
+            self.config.layout,
+            self.config.srgb,
+        )
+    }
+
+    /// 将单个固定格的 RGBA8 像素数据加入下一帧异步 Staging 子区域上传队列（支持原地覆写旧格）。
+    ///
+    /// 依据目标页自身记录的 `layout` 校验并计算目标格坐标与尺寸。
+    ///
+    /// # Errors
+    /// 当 `page_id` 不存在、`cell_index` 越界或字节长度与目标页单格物理尺寸不匹配时返回
     /// [`GpuError::InvalidArgument`]。
     pub fn stage_cell_rgba8(
         &mut self,
@@ -1048,20 +1080,21 @@ impl TileAtlasManager {
                 "RGBA8 tile atlas page {page_id} does not exist"
             )));
         };
-        let Some((x, y)) = self.config.layout.cell_origin(cell_index) else {
+        let page_layout = page.layout;
+        let Some((x, y)) = page_layout.cell_origin(cell_index) else {
             return Err(GpuError::InvalidArgument(format!(
                 "tile cell_index {cell_index} out of range (max {})",
-                self.config.layout.cells_per_page()
+                page_layout.cells_per_page()
             )));
         };
-        let cell_px = self.config.layout.cell_px();
+        let cell_px = page_layout.cell_px();
         if x + cell_px > page.width || y + cell_px > page.height {
             return Err(GpuError::InvalidArgument(format!(
                 "tile cell ({x}, {y}, {cell_px}x{cell_px}) exceeds page bounds {}x{}",
                 page.width, page.height
             )));
         }
-        validate_tile_rgba8_bytes(self.config.layout, rgba_bytes)?;
+        validate_tile_rgba8_bytes(page_layout, rgba_bytes)?;
         self.pending_uploads.push(PendingTileUpload {
             page_id,
             x,
@@ -1069,6 +1102,90 @@ impl TileAtlasManager {
             width: cell_px,
             height: cell_px,
             data: PendingTileUploadData::Bytes(rgba_bytes.to_vec()),
+        });
+        Ok(())
+    }
+
+    /// 将单个固定格内指定子矩形的 RGBA8 像素所有权直接移入下一帧异步 Staging 上传队列（零额外拷贝）。
+    ///
+    /// 依据目标页自身记录的 `layout` 校验 `cell_index`、子矩形边界与像素字节长度。
+    ///
+    /// # Errors
+    /// 当 `page_id` 不存在、`cell_index` 越界、子矩形越出目标格或页边界、或像素字节长度不匹配时
+    /// 返回 [`GpuError::InvalidArgument`]。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_cell_subrect_rgba8(
+        &mut self,
+        page_id: u32,
+        cell_index: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), GpuError> {
+        let Some(page) = self.pages.get(&page_id) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "RGBA8 tile atlas page {page_id} does not exist"
+            )));
+        };
+        if width == 0 || height == 0 {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile subrect dimensions must be non-zero, got {width}x{height}"
+            )));
+        }
+        let page_layout = page.layout;
+        let Some((cell_x, cell_y)) = page_layout.cell_origin(cell_index) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile cell_index {cell_index} out of range (max {})",
+                page_layout.cells_per_page()
+            )));
+        };
+        let cell_px = page_layout.cell_px();
+        let cell_max_x = cell_x.saturating_add(cell_px);
+        let cell_max_y = cell_y.saturating_add(cell_px);
+        let right = x.checked_add(width).ok_or_else(|| {
+            GpuError::InvalidArgument(format!(
+                "tile subrect x + width overflows u32: {x} + {width}"
+            ))
+        })?;
+        let bottom = y.checked_add(height).ok_or_else(|| {
+            GpuError::InvalidArgument(format!(
+                "tile subrect y + height overflows u32: {y} + {height}"
+            ))
+        })?;
+        if x < cell_x || y < cell_y || right > cell_max_x || bottom > cell_max_y {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile subrect ({x}, {y}, {width}x{height}) exceeds cell {cell_index} bounds ({cell_x}, {cell_y}, {cell_px}x{cell_px})"
+            )));
+        }
+        if right > page.width || bottom > page.height {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile subrect ({x}, {y}, {width}x{height}) exceeds page bounds {}x{}",
+                page.width, page.height
+            )));
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(RGBA8_BYTES_PER_PIXEL))
+            .ok_or_else(|| {
+                GpuError::InvalidArgument(format!(
+                    "tile subrect byte size overflows usize for {width}x{height}"
+                ))
+            })?;
+        if rgba.len() != expected {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile subrect {width}x{height} RGBA8 expects {expected} bytes, got {}",
+                rgba.len()
+            )));
+        }
+        self.pending_uploads.push(PendingTileUpload {
+            page_id,
+            x,
+            y,
+            width,
+            height,
+            data: PendingTileUploadData::Bytes(rgba),
         });
         Ok(())
     }
@@ -1220,7 +1337,7 @@ impl TileAtlasManager {
         let mut touched_pages: Vec<(u32, vk::Image, vk::ImageLayout)> = Vec::new();
         for (page_id, image, _, _) in &resolved {
             if !touched_pages.iter().any(|(id, _, _)| id == page_id) {
-                let old_layout = self.pages[page_id].layout;
+                let old_layout = self.pages[page_id].image_layout;
                 touched_pages.push((*page_id, *image, old_layout));
             }
         }
@@ -1368,7 +1485,7 @@ impl TileAtlasManager {
 
         for (page_id, _, _) in touched_pages {
             if let Some(page) = self.pages.get_mut(&page_id) {
-                page.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                page.image_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
             }
         }
 
@@ -1446,9 +1563,74 @@ impl TileAtlasManager {
         self.pending_uploads.len()
     }
 
-    /// 当前所有活跃页占用的估算显存字节数（`active_page_count * layout.page_vram_bytes()`）。
+    /// 当前所有活跃页占用的估算显存字节数（按各页实际几何布局累加）。
     #[must_use]
     pub fn vram_bytes(&self) -> u64 {
-        (self.pages.len() as u64).saturating_mul(self.config.layout.page_vram_bytes())
+        self.pages.values().fold(0u64, |acc, page| {
+            acc.saturating_add(page.layout.page_vram_bytes())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_page(layout: TileAtlasLayout, bindless_slot: u32) -> TileAtlasImage {
+        let page_px = layout.page_px();
+        TileAtlasImage {
+            image: vk::Image::null(),
+            memory: vk::DeviceMemory::null(),
+            view: vk::ImageView::null(),
+            width: page_px,
+            height: page_px,
+            layout,
+            bindless_slot,
+            image_layout: vk::ImageLayout::UNDEFINED,
+        }
+    }
+
+    #[test]
+    fn dynamic_page_layouts_stage_and_accumulate_vram_independently() {
+        let mut manager = TileAtlasManager::new(TileAtlasConfig::default(), 2);
+        let std_layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Standard2080);
+        let custom_layout = TileAtlasLayout::custom(128, 2, 2).expect("valid custom layout");
+
+        manager.pages.insert(0, fake_page(std_layout, 48));
+        manager.pages.insert(1, fake_page(custom_layout, 49));
+
+        assert_eq!(manager.active_page_count(), 2);
+        assert_eq!(
+            manager.vram_bytes(),
+            std_layout.page_vram_bytes() + custom_layout.page_vram_bytes()
+        );
+
+        // 自定义布局页按页自身 layout 校验单格尺寸（132x132）而非管理器默认 520x520。
+        let custom_cell = vec![0xAAu8; custom_layout.cell_byte_len()];
+        manager
+            .stage_cell_rgba8(1, 3, &custom_cell)
+            .expect("custom layout cell must stage");
+        assert!(
+            manager.stage_cell_rgba8(1, 4, &custom_cell).is_err(),
+            "out-of-range cell index on custom 2x2 page must fail"
+        );
+        assert!(
+            manager.stage_cell_rgba8(1, 0, &[0u8; 16]).is_err(),
+            "mismatched byte length must fail"
+        );
+
+        // 子区域零拷贝入队应按目标格边界与像素长度精确校验。
+        let (cx, cy) = custom_layout.cell_origin(2).expect("cell 2 origin");
+        let cell_px = custom_layout.cell_px();
+        manager
+            .stage_cell_subrect_rgba8(1, 2, cx, cy, cell_px, cell_px, custom_cell.clone())
+            .expect("full cell subrect must stage");
+        assert!(
+            manager
+                .stage_cell_subrect_rgba8(1, 2, cx + 1, cy, cell_px, cell_px, custom_cell)
+                .is_err(),
+            "subrect overflowing cell boundary must fail"
+        );
+        assert_eq!(manager.pending_upload_count(), 2);
     }
 }

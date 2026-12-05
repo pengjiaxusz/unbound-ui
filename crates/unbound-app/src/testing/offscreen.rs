@@ -21,7 +21,7 @@ use unbound_theme::ThemeSet;
 use crate::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
-    ExternalTextureOp, FrameReport, Modifiers, VideoSurfaceOp, Viewport3DFrameEntry,
+    ExternalTextureOp, FrameReport, Modifiers, TileAtlasOp, VideoSurfaceOp, Viewport3DFrameEntry,
 };
 
 use super::{BeforeRenderHookFn, InteractionDriver};
@@ -310,6 +310,7 @@ impl<A: Application> OffscreenTestHarness<A> {
         let bc7_caps = renderer.compressed_texture_capabilities();
         runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+        runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
 
         let ctx = runtime.context();
         let theme_driver = ThemeTransitionDriver::new(
@@ -487,6 +488,8 @@ impl<A: Application> OffscreenTestHarness<A> {
             needs_rebuild |= self.sync_viewports_3d(&mut renderer, &report.viewports_3d);
             needs_rebuild |=
                 self.process_bc7_ops(&mut renderer, std::mem::take(&mut report.bc7_ops));
+            needs_rebuild |= self
+                .process_tile_atlas_ops(&mut renderer, std::mem::take(&mut report.tile_atlas_ops));
 
             if !report.atlas_uploads.is_empty() {
                 self.atlases
@@ -517,6 +520,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                 );
                 let _ = self.sync_viewports_3d(&mut renderer, &follow.viewports_3d);
                 let _ = self.process_bc7_ops(&mut renderer, follow.bc7_ops.clone());
+                let _ = self.process_tile_atlas_ops(&mut renderer, follow.tile_atlas_ops.clone());
                 report = follow;
             }
 
@@ -974,6 +978,56 @@ impl<A: Application> OffscreenTestHarness<A> {
         needs_rebuild
     }
 
+    fn process_tile_atlas_ops(&mut self, renderer: &mut Renderer, ops: Vec<TileAtlasOp>) -> bool {
+        if ops.is_empty() {
+            return false;
+        }
+        let mut needs_rebuild = false;
+        for op in ops {
+            match op {
+                TileAtlasOp::CreatePage {
+                    page_id,
+                    layout,
+                    srgb,
+                } => match renderer.create_tile_atlas_page(page_id, layout, srgb) {
+                    Ok(slot) => {
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_tile_atlas_page_slot(page_id, Ok(slot));
+                        needs_rebuild = true;
+                    }
+                    Err(error) => {
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_tile_atlas_page_slot(page_id, Err(format!("{error:?}")));
+                        needs_rebuild = true;
+                    }
+                },
+                TileAtlasOp::UploadCell {
+                    page_id,
+                    cell_index,
+                    x,
+                    y,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    if renderer
+                        .stage_tile_atlas_cell(page_id, cell_index, x, y, width, height, rgba)
+                        .is_ok()
+                    {
+                        needs_rebuild = true;
+                    }
+                }
+                TileAtlasOp::DestroyPage { page_id } => {
+                    let _ = renderer.destroy_tile_atlas_page(page_id);
+                    needs_rebuild = true;
+                }
+            }
+        }
+        needs_rebuild
+    }
+
     fn dump_failure_png(&self, image: &RgbaImage, suffix: &str) -> Option<PathBuf> {
         let dir = self.failure_dump_dir.as_ref()?;
         let safe_name: String = suffix
@@ -1151,6 +1205,7 @@ impl OffscreenSurface {
         let bc7_caps = renderer.compressed_texture_capabilities();
         runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+        runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
         runtime.invalidate();
 
         let ctx = runtime.context();
