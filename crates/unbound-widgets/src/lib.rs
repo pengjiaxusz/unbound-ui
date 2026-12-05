@@ -1189,10 +1189,12 @@ pub use number_input::{
     spin_down_rect, spin_up_rect,
 };
 pub use overlay::{
-    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY, AcrylicPreset,
-    BackdropRequest, OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind,
-    OverlayLayerKind, OverlayStack, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN,
-    acrylic_surface_primitives, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
+    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY,
+    ANCHORED_FLYOUT_DEFAULT_BLUR, ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY, AcrylicPreset,
+    AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, FixedRowVirtualWindow, OverlayEntry,
+    OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind, OverlayStack,
+    PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives,
+    place_anchored_popup, place_combo_popup, place_tooltip_in_window,
 };
 pub use pagination::{PaginationDesc, PaginationState, PaginationStyle, emit_pagination};
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
@@ -1768,22 +1770,52 @@ impl OverlaySurface {
     }
 
     /// 合并子控件输出的图元、载荷与局部裁剪节点，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
-    pub fn append_child_primitives(&mut self, mut child: WidgetOutput) {
-        let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
-        let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
-        if payload_base != 0 || clip_base != 0 {
-            for prim in &mut child.primitives {
-                if payload_base != 0 && WidgetOutput::primitive_uses_payload(prim) {
-                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
-                }
-                if clip_base != 0 && prim.clip_idx != CLIP_NONE {
-                    prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
-                }
-            }
+    pub fn append_child_primitives(&mut self, child: WidgetOutput) {
+        relocate_and_append_primitives(
+            &mut self.primitives,
+            &mut self.payloads,
+            &mut self.clips,
+            child.primitives,
+            child.payloads,
+            child.clips,
+        );
+    }
+
+    /// 合并子控件的完整 [`WidgetOutput`] 至当前浮层表面：
+    /// 自动重定位图元、载荷与局部裁剪索引，并提升主/子命中热区、主/子无障碍节点与焦点顺序。
+    pub fn append_child_output(&mut self, child_key: u64, child: WidgetOutput) {
+        let WidgetOutput {
+            primitives,
+            payloads,
+            clips,
+            hit,
+            sub_hits,
+            a11y,
+            sub_a11y,
+            focusable,
+            sub_focus_order,
+            ..
+        } = child;
+        relocate_and_append_primitives(
+            &mut self.primitives,
+            &mut self.payloads,
+            &mut self.clips,
+            primitives,
+            payloads,
+            clips,
+        );
+        if let Some(h) = hit {
+            self.hits.push(h);
         }
-        self.primitives.extend(child.primitives);
-        self.payloads.extend(child.payloads);
-        self.clips.extend(child.clips);
+        self.hits.extend(sub_hits);
+        if let Some(node) = a11y {
+            self.a11y.push((child_key, node));
+        }
+        self.a11y.extend(sub_a11y);
+        if focusable {
+            self.focus_order.push(child_key);
+        }
+        self.focus_order.extend(sub_focus_order);
     }
 
     /// 将任意子控件产出的 [`WidgetOutput`] 归一化为从 `0` 起算局部相对深度的 [`OverlaySurface`]。
@@ -2103,23 +2135,42 @@ impl WidgetOutput {
     }
 
     /// 合并子控件输出的图元、载荷与局部裁剪节点，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
-    pub fn append_child_primitives(&mut self, mut child: WidgetOutput) {
-        let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
-        let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
-        if payload_base != 0 || clip_base != 0 {
-            for prim in &mut child.primitives {
-                if payload_base != 0 && Self::primitive_uses_payload(prim) {
-                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
-                }
-                if clip_base != 0 && prim.clip_idx != CLIP_NONE {
-                    prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
-                }
+    pub fn append_child_primitives(&mut self, child: WidgetOutput) {
+        relocate_and_append_primitives(
+            &mut self.primitives,
+            &mut self.payloads,
+            &mut self.clips,
+            child.primitives,
+            child.payloads,
+            child.clips,
+        );
+    }
+}
+
+/// 合并子图元、载荷与局部裁剪表，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
+fn relocate_and_append_primitives(
+    dst_primitives: &mut Vec<GpuPrimitiveInstance>,
+    dst_payloads: &mut Vec<GpuPayload>,
+    dst_clips: &mut Vec<GpuClipNode>,
+    mut src_primitives: Vec<GpuPrimitiveInstance>,
+    src_payloads: Vec<GpuPayload>,
+    src_clips: Vec<GpuClipNode>,
+) {
+    let payload_base = u32::try_from(dst_payloads.len()).unwrap_or(u32::MAX);
+    let clip_base = u32::try_from(dst_clips.len()).unwrap_or(CLIP_NONE - 1);
+    if payload_base != 0 || clip_base != 0 {
+        for prim in &mut src_primitives {
+            if payload_base != 0 && WidgetOutput::primitive_uses_payload(prim) {
+                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+            }
+            if clip_base != 0 && prim.clip_idx != CLIP_NONE {
+                prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
             }
         }
-        self.primitives.extend(child.primitives);
-        self.payloads.extend(child.payloads);
-        self.clips.extend(child.clips);
     }
+    dst_primitives.extend(src_primitives);
+    dst_payloads.extend(src_payloads);
+    dst_clips.extend(src_clips);
 }
 
 /// 将外层裁剪节点与控件局部裁剪节点求交，生成合并后的 [`GpuClipNode`]。
@@ -3641,5 +3692,96 @@ mod tests {
         assert!(!collector.node_spans.contains_key(&owner_key));
         assert!(collector.hit_owners.contains(&(span_key, owner_key)));
         assert!(collector.hit_owners.contains(&(sub_key, owner_key)));
+    }
+
+    #[test]
+    fn overlay_surface_append_child_output_relocates_indices_and_promotes_metadata() {
+        let bounds = Rect::new(0.0, 0.0, 320.0, 240.0);
+        let mut surface = OverlaySurface::popover(0x100, bounds);
+        // 预先写入 2 条载荷与 1 条裁剪节点，验证合并时偏移量精确累加。
+        surface.payloads.push(GpuPayload::default());
+        surface.payloads.push(GpuPayload::default());
+        surface
+            .clips
+            .push(GpuClipNode::from_aabb([0.0, 0.0, 320.0, 240.0]));
+
+        let child_key = 0x200;
+        let sub_hit_key = 0x201;
+        let sub_a11y_key = 0x202;
+        let sub_focus_key = 0x203;
+        let child_rect = Rect::new(10.0, 12.0, 120.0, 28.0);
+        let sub_rect = Rect::new(110.0, 14.0, 20.0, 20.0);
+
+        let mut child = WidgetOutput::default();
+        let local_clip = child.push_clip(GpuClipNode::from_aabb([10.0, 12.0, 130.0, 40.0]));
+        assert_eq!(local_clip, 0);
+        child.payloads.push(GpuPayload::default());
+        let glyph_prim = GpuPrimitiveInstance {
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                unbound_gpu::data::PrimType::Glyph,
+                unbound_gpu::data::BlendMode::Normal,
+                0,
+            ),
+            extra_payload_idx: 0,
+            clip_idx: local_clip,
+            ..Default::default()
+        };
+        child.primitives.push(glyph_prim);
+
+        let unclipped_prim = GpuPrimitiveInstance {
+            clip_idx: CLIP_NONE,
+            ..Default::default()
+        };
+        child.primitives.push(unclipped_prim);
+
+        child.hit = Some(HitRegion::ui(child_key, 2, child_rect));
+        child.sub_hits.push(HitRegion::ui(sub_hit_key, 3, sub_rect));
+        child.a11y = Some(A11yNode::new(
+            accesskit::Role::TextInput,
+            "Search",
+            child_rect,
+        ));
+        child.sub_a11y.push((
+            sub_a11y_key,
+            A11yNode::new(accesskit::Role::Button, "Clear", sub_rect),
+        ));
+        child.focusable = true;
+        child.sub_focus_order.push(sub_focus_key);
+
+        surface.append_child_output(child_key, child);
+
+        assert_eq!(surface.primitives.len(), 2);
+        assert_eq!(surface.payloads.len(), 3);
+        assert_eq!(surface.clips.len(), 2);
+        // 第一个图元为 Glyph 且引用局部裁剪 0：重定位后载荷索引应为 2、裁剪索引应为 1。
+        assert_eq!(surface.primitives[0].extra_payload_idx, 2);
+        assert_eq!(surface.primitives[0].clip_idx, 1);
+        // 第二个图元无局部裁剪：仍保持 CLIP_NONE。
+        assert_eq!(surface.primitives[1].clip_idx, CLIP_NONE);
+
+        // 主/子命中热区、主/子无障碍节点与焦点顺序全部按序提升。
+        assert_eq!(surface.hits.len(), 2);
+        assert_eq!(surface.hits[0].node, child_key);
+        assert_eq!(surface.hits[1].node, sub_hit_key);
+
+        assert_eq!(surface.a11y.len(), 2);
+        assert_eq!(surface.a11y[0].0, child_key);
+        assert_eq!(surface.a11y[1].0, sub_a11y_key);
+
+        assert_eq!(surface.focus_order.as_slice(), &[child_key, sub_focus_key]);
+    }
+
+    #[test]
+    fn overlay_surface_append_child_output_skips_unfocusable_root_but_keeps_sub_focus() {
+        let mut surface = OverlaySurface::popover(0x300, Rect::new(0.0, 0.0, 200.0, 120.0));
+        let mut child = WidgetOutput {
+            focusable: false,
+            ..Default::default()
+        };
+        child.sub_focus_order.push(0x302);
+
+        surface.append_child_output(0x301, child);
+
+        assert_eq!(surface.focus_order.as_slice(), &[0x302]);
     }
 }

@@ -27,10 +27,9 @@ use unbound_text::{TextSpan, TextStyle};
 use unbound_theme::Token;
 use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 
-use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
-use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
+use crate::primitive::{glyphs, instance, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
-use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::search_box::{
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
     SearchBoxOutcome, SearchBoxState, SearchBoxVisual, emit_search_box, reduce_search_box,
@@ -701,16 +700,17 @@ impl TabActionsFlyoutWidget {
             .clamp(210.0, TAB_ACTIONS_FLYOUT_MAX_HEIGHT);
 
         let popup_w = TAB_ACTIONS_FLYOUT_WIDTH.min((self.viewport.width() - 8.0).max(200.0));
-        let placed = place_anchored_popup_detailed(
+        let frame = AnchoredFlyoutFrame::place(
             self.anchor_rect,
             Vec2::new(popup_w, desired_h),
             self.viewport,
             Placement::BottomStart,
+            tab_actions_flyout_style(),
         );
-        let popup_rect = placed.rect;
-        let inner_x = popup_rect.origin.x + TAB_ACTIONS_FLYOUT_PADDING;
-        let inner_w = (popup_rect.width() - TAB_ACTIONS_FLYOUT_PADDING * 2.0).max(40.0);
-        let mut cursor_y = popup_rect.origin.y + TAB_ACTIONS_FLYOUT_PADDING;
+        let popup_rect = frame.popup_rect();
+        let inner_x = frame.inner_rect.origin.x;
+        let inner_w = frame.inner_rect.width();
+        let mut cursor_y = frame.inner_rect.origin.y;
 
         let mut action_rects = Vec::with_capacity(top_actions.len());
         for action in top_actions {
@@ -795,22 +795,10 @@ impl UiWidget for TabActionsFlyoutWidget {
         );
         let geom = self.compute_geometry(rows.len());
         let overlay_key = tab_actions_flyout_overlay_node(self.base_key);
-        let mut overlay = OverlaySurface::popover(overlay_key, geom.popup_rect);
-        overlay.backdrop =
-            BackdropRequest::new(overlay_key, geom.popup_rect, TAB_ACTIONS_FLYOUT_BLUR);
-
         // 1. 浮层半透明亚克力底板与描边。
-        let mut bg = outlined(
-            geom.popup_rect,
-            TAB_ACTIONS_FLYOUT_RADIUS,
-            Token::OVERLAY_BG,
-            Token::CARD_BORDER,
-            1.0,
-            0.0,
-            0,
-        );
-        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, 0.94);
-        overlay.primitives.push(bg);
+        let mut overlay =
+            AnchoredFlyoutFrame::from_rect(geom.popup_rect, tab_actions_flyout_style())
+                .build_popover_surface(overlay_key);
 
         // 2. 顶区操作条目（ToggleVerticalTabs + ShortcutHint / 可选 OrganizeTabs / ManageWorkspaces）。
         let registry = CommandRegistry::with_builtin_defaults();
@@ -986,31 +974,14 @@ impl UiWidget for TabActionsFlyoutWidget {
             geom.popup_rect,
             &sb_visual,
         );
-        let mut sb_out = sb_out;
-        if let Some(hit) = sb_out.hit.take() {
-            overlay.hits.push(hit);
-        }
-        overlay.hits.extend(core::mem::take(&mut sb_out.sub_hits));
-        if let Some(a11y) = sb_out.a11y.take() {
-            overlay.a11y.push((search_node, a11y));
-        }
-        overlay.a11y.extend(core::mem::take(&mut sb_out.sub_a11y));
-        overlay.append_child_primitives(sb_out);
-        overlay.focus_order.push(search_node);
+        overlay.append_child_output(search_node, sb_out);
 
-        // 5. 结果区可滚动列表：显式声明 ScrollPersistence::Ephemeral（ADR-0062）。
+        // 5. 结果区可滚动列表：通过 FixedRowVirtualWindow 显式注册 ScrollPersistence::Ephemeral（ADR-0062）并裁剪视口。
         let row_h = TAB_ACTIONS_RESULT_ROW_HEIGHT;
-        let total_content_height = (rows.len().max(1) as f32) * row_h;
+        let window =
+            FixedRowVirtualWindow::new(geom.list_viewport, row_h, rows.len(), self.state.scroll_y);
         let scroll_node = tab_actions_flyout_scroll_node(self.base_key);
-        out.scroll_areas.push(ScrollableArea::vertical(
-            scroll_node,
-            geom.list_viewport,
-            total_content_height,
-            ScrollPersistence::Ephemeral,
-        ));
-
-        let max_scroll = (total_content_height - geom.list_viewport.height()).max(0.0);
-        let scroll_y = self.state.scroll_y.clamp(0.0, max_scroll);
+        window.register_ephemeral_scroll(scroll_node, &mut out);
         let highlighted = self.state.effective_highlighted_row(&rows);
 
         if rows.is_empty() {
@@ -1036,23 +1007,12 @@ impl UiWidget for TabActionsFlyoutWidget {
                 &mut overlay.payloads,
             );
         } else {
-            let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
-            let visible_slots =
-                ((geom.list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
-            let last_visible = first_visible.saturating_add(visible_slots).min(rows.len());
-
-            for (offset, row) in rows[first_visible..last_visible].iter().enumerate() {
-                let idx = first_visible + offset;
-                let y = geom.list_viewport.origin.y + idx as f32 * row_h - scroll_y;
-                let row_rect = Rect::new(
-                    geom.list_viewport.origin.x,
-                    y,
-                    geom.list_viewport.width(),
-                    row_h,
-                );
-                if row_rect.max().y <= geom.list_viewport.origin.y
-                    || row_rect.origin.y >= geom.list_viewport.max().y
-                {
+            let list_clip_idx = window.push_viewport_clip(&mut overlay);
+            let list_prim_start = overlay.primitives.len();
+            for (offset, row) in rows[window.visible_range()].iter().enumerate() {
+                let idx = window.first_visible + offset;
+                let row_rect = window.row_rect(idx);
+                if !window.is_row_visible(row_rect) {
                     continue;
                 }
 
@@ -1126,11 +1086,20 @@ impl UiWidget for TabActionsFlyoutWidget {
                     }
                 }
             }
+            window.apply_viewport_clip(&mut overlay, list_prim_start, list_clip_idx);
         }
 
         out.overlays.push(overlay);
         out
     }
+}
+
+#[must_use]
+fn tab_actions_flyout_style() -> AnchoredFlyoutStyle {
+    AnchoredFlyoutStyle::default()
+        .with_corner_radius(TAB_ACTIONS_FLYOUT_RADIUS)
+        .with_padding(TAB_ACTIONS_FLYOUT_PADDING)
+        .with_blur_radius(TAB_ACTIONS_FLYOUT_BLUR)
 }
 
 #[allow(clippy::too_many_arguments)]

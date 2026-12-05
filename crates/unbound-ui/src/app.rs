@@ -14,6 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
+use unbound_app::icon::AppIcon;
+pub use unbound_app::splash::WakeHandle;
+use unbound_app::splash::{
+    SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
+};
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::frame::ManagedExternalTextureDesc;
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome};
@@ -37,10 +42,6 @@ use unbound_widgets::title_bar::{
 use unbound_widgets::{ControlState, PointerPhase, UiWidget};
 
 use crate::canvas::UiCanvas;
-use crate::icon::AppIcon;
-use crate::splash::{
-    SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
-};
 use crate::text::TextSystem;
 
 /// 交换链图像获取超时时间（1 秒）。
@@ -111,43 +112,6 @@ impl ThemePreference {
             Self::Dark => ThemeKind::Dark,
             Self::Light => ThemeKind::Light,
             Self::HighContrast => ThemeKind::HighContrast,
-        }
-    }
-}
-
-/// 线程安全的窗口唤醒句柄，供后台工作线程在数据变化时唤醒静止的 UI 事件循环。
-type WakerFn = Arc<dyn Fn() + Send + Sync>;
-
-#[derive(Clone, Default)]
-pub struct WakeHandle {
-    inner: Arc<Mutex<Option<WakerFn>>>,
-}
-
-impl std::fmt::Debug for WakeHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WakeHandle").finish_non_exhaustive()
-    }
-}
-
-impl WakeHandle {
-    /// 创建一个尚未绑定事件循环的唤醒句柄。
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn set(&self, waker: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut guard) = self.inner.lock() {
-            *guard = Some(waker);
-        }
-    }
-
-    /// 从任意线程唤醒窗口事件循环并调度重绘。
-    pub fn wake(&self) {
-        if let Ok(guard) = self.inner.lock() {
-            if let Some(waker) = guard.as_ref() {
-                waker();
-            }
         }
     }
 }
@@ -675,7 +639,11 @@ impl<A: UnboundApp> RunnerHost<A> {
             canvas.rect_alpha(vp, 0.0, Token::SURFACE, alpha);
         }
 
-        let icon_size = frame.icon_size.min(vp.size.x * 0.5).min(vp.size.y * 0.5);
+        let icon_size = frame
+            .icon_size
+            .max(32.0)
+            .min(vp.size.x * 0.5)
+            .min(vp.size.y * 0.5);
         let center_x = vp.origin.x + (vp.size.x - icon_size) * 0.5;
         let center_y = vp.origin.y + (vp.size.y - icon_size) * 0.5 - 8.0;
         let icon_rect = Rect::new(
@@ -1355,7 +1323,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         } else {
             self.title_icon_slot
         };
-        let splash_frame = self.splash.frame(now, active_splash_slot);
+        let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
         let mut canvas = UiCanvas::new(&mut self.text, scale);
 
         match splash_phase {

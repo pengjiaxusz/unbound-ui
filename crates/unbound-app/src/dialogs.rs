@@ -894,9 +894,37 @@ impl StandardAlertDialog {
 // 标准通用模态框（StandardModal）
 // ============================================================================
 
+/// 锚定模态框相对锚点矩形的默认垂直间距（逻辑像素）。
+const MODAL_ANCHOR_GAP: f32 = 8.0;
+
+/// 标准通用模态框在视口内的定位模型。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ModalPlacement {
+    /// 视口居中（默认，向后兼容）。
+    #[default]
+    Center,
+    /// 贴靠视口右侧（垂直居中或安全区贴边）。
+    DockedRight {
+        /// 距视口右边缘的安全间距（逻辑像素，如 `16.0` 或 `0.0`）。
+        margin: f32,
+    },
+    /// 贴靠视口左侧（垂直居中）。
+    DockedLeft {
+        /// 距视口左边缘的安全间距（逻辑像素）。
+        margin: f32,
+    },
+    /// 贴靠视口底部居中。
+    DockedBottom {
+        /// 距视口底边缘的安全间距（逻辑像素）。
+        margin: f32,
+    },
+    /// 锚定到给定视口矩形（自动防越界钳制在视口安全区内）。
+    Anchored(Rect),
+}
+
 /// 声明式标准通用模态框配置（基于 [`ModalDesc`] 与 [`ModalSizePreset`]）。
 ///
-/// 统一封装全屏遮罩、居中视口钳制（`vp - 32px`）、可选标题栏与关闭按钮、
+/// 统一封装全屏遮罩、视口定位与安全区钳制（`vp - 32px`）、可选标题栏与关闭按钮、
 /// 内容区闭包以及 `Esc` / 遮罩点击控制，作为 [`ViewBuilder::modal_scrim`] 的标准升级替代品。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StandardModal {
@@ -934,6 +962,8 @@ pub struct StandardModal {
     pub title_bar_height: f32,
     /// 显式指定的模态焦点陷阱作用域。
     pub focus_scope: Vec<u64>,
+    /// 模态卡片在视口内的定位策略（默认 [`ModalPlacement::Center`]）。
+    pub placement: ModalPlacement,
 }
 
 impl StandardModal {
@@ -958,6 +988,7 @@ impl StandardModal {
             backdrop_blur: 0.0,
             title_bar_height: 44.0,
             focus_scope: Vec::new(),
+            placement: ModalPlacement::Center,
         }
     }
 
@@ -1093,6 +1124,27 @@ impl StandardModal {
         self
     }
 
+    /// 设置模态卡片在视口内的定位策略。
+    #[must_use]
+    pub fn placement(mut self, placement: ModalPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// 快捷设为贴靠视口右侧定位（垂直居中）。
+    #[must_use]
+    pub fn docked_right(mut self, margin: f32) -> Self {
+        self.placement = ModalPlacement::DockedRight { margin };
+        self
+    }
+
+    /// 快捷设为锚定到指定视口矩形定位（自动防越界钳制）。
+    #[must_use]
+    pub fn anchored(mut self, anchor: Rect) -> Self {
+        self.placement = ModalPlacement::Anchored(anchor);
+        self
+    }
+
     /// 解析遮罩层键。
     #[must_use]
     pub const fn resolved_scrim_key(&self) -> u64 {
@@ -1120,27 +1172,96 @@ impl StandardModal {
         }
     }
 
-    /// 在给定视口尺寸下计算居中且钳制于 `viewport - 32px` 的卡片矩形。
+    /// 在给定视口尺寸下按 [`ModalPlacement`] 计算钳制于视口安全区内的卡片矩形。
     #[must_use]
     pub fn resolve_card_rect(&self, viewport: Vec2) -> Rect {
-        let vp_rect = Rect::new(0.0, 0.0, viewport.x.max(0.0), viewport.y.max(0.0));
-        if let Some(custom) = self.custom_size {
+        let vp_w = viewport.x.max(0.0);
+        let vp_h = viewport.y.max(0.0);
+        let vp_rect = Rect::new(0.0, 0.0, vp_w, vp_h);
+        let centered = if let Some(custom) = self.custom_size {
             let w = custom
                 .x
                 .max(200.0)
-                .min((vp_rect.width() - DIALOG_VIEWPORT_INSET).max(200.0));
+                .min((vp_w - DIALOG_VIEWPORT_INSET).max(200.0));
             let h = custom
                 .y
                 .max(160.0)
-                .min((vp_rect.height() - DIALOG_VIEWPORT_INSET).max(160.0));
-            Rect::new(
-                vp_rect.origin.x + (vp_rect.width() - w) * 0.5,
-                vp_rect.origin.y + (vp_rect.height() - h) * 0.5,
-                w,
-                h,
-            )
+                .min((vp_h - DIALOG_VIEWPORT_INSET).max(160.0));
+            Rect::new((vp_w - w) * 0.5, (vp_h - h) * 0.5, w, h)
         } else {
             self.size.resolve_centered_rect(vp_rect)
+        };
+        let w = centered.width();
+        let h = centered.height();
+
+        match self.placement {
+            ModalPlacement::Center => centered,
+            ModalPlacement::DockedRight { margin } => {
+                let safe_margin = if margin.is_finite() {
+                    margin.max(0.0)
+                } else {
+                    0.0
+                };
+                let x = (vp_w - w - safe_margin).max(0.0);
+                let y = ((vp_h - h) * 0.5).max(0.0);
+                Rect::new(x, y, w, h)
+            }
+            ModalPlacement::DockedLeft { margin } => {
+                let safe_margin = if margin.is_finite() {
+                    margin.max(0.0)
+                } else {
+                    0.0
+                };
+                let max_x = (vp_w - w).max(0.0);
+                let x = safe_margin.min(max_x);
+                let y = ((vp_h - h) * 0.5).max(0.0);
+                Rect::new(x, y, w, h)
+            }
+            ModalPlacement::DockedBottom { margin } => {
+                let safe_margin = if margin.is_finite() {
+                    margin.max(0.0)
+                } else {
+                    0.0
+                };
+                let x = ((vp_w - w) * 0.5).max(0.0);
+                let y = (vp_h - h - safe_margin).max(0.0);
+                Rect::new(x, y, w, h)
+            }
+            ModalPlacement::Anchored(anchor) => {
+                let inset = DIALOG_VIEWPORT_INSET * 0.5;
+                let min_x = inset.min((vp_w - w).max(0.0));
+                let max_x = (vp_w - inset - w).max(min_x);
+                let anchor_x = if anchor.origin.x.is_finite() {
+                    anchor.origin.x
+                } else {
+                    min_x
+                };
+                let x = anchor_x.clamp(min_x, max_x);
+
+                let min_y = inset.min((vp_h - h).max(0.0));
+                let max_y = (vp_h - inset - h).max(min_y);
+                let anchor_top = if anchor.origin.y.is_finite() {
+                    anchor.origin.y
+                } else {
+                    min_y
+                };
+                let anchor_bottom = {
+                    let b = anchor.max().y;
+                    if b.is_finite() { b } else { anchor_top }
+                };
+                let below_y = anchor_bottom + MODAL_ANCHOR_GAP;
+                let raw_y = if below_y + h <= vp_h - inset {
+                    below_y
+                } else {
+                    anchor_top - MODAL_ANCHOR_GAP - h
+                };
+                let y = if raw_y.is_finite() {
+                    raw_y.clamp(min_y, max_y)
+                } else {
+                    min_y
+                };
+                Rect::new(x, y, w, h)
+            }
         }
     }
 
@@ -1166,7 +1287,76 @@ impl StandardModal {
 // ViewBuilder 扩展方法
 // ============================================================================
 
+/// 模态遮罩层登记与装配参数（供 [`ViewBuilder::open_modal_scrim_layer`] 复用）。
+struct ModalScrimSpec {
+    /// 逻辑浮层根键（未加作用域前缀）。
+    overlay_key: u64,
+    /// 遮罩层容器键。
+    scrim_key: u64,
+    /// 卡片区域矩形（写入 `OverlayEntry::modal`）。
+    card_rect: Rect,
+    /// 已加作用域前缀的模态焦点陷阱控件键列表。
+    scoped_focus: Vec<u64>,
+    /// 首次打开或当前焦点落于作用域外时应聚焦的控件键（未加作用域前缀）。
+    initial_focus_key: Option<u64>,
+    /// 是否允许按 `Esc` 退栈关闭。
+    escape_dismissible: bool,
+    /// 是否允许点击遮罩层触发交互关闭。
+    scrim_dismissible: bool,
+    /// 是否在遮罩层容器上启用 flex 居中（`Center` 为 `true`，非居中绝对定位为 `false`）。
+    center_children: bool,
+}
+
 impl<'a> ViewBuilder<'a> {
+    /// 统一封装模态浮层入栈、焦点初始化、`ZBand::Modal` 深度解析与遮罩容器装配。
+    fn open_modal_scrim_layer(
+        &mut self,
+        spec: ModalScrimSpec,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let effective_key = self.scoped_key(spec.overlay_key);
+        self.declared_overlays.insert(effective_key);
+        if self.overlays.is_dismissed(effective_key) {
+            return self.world.root();
+        }
+
+        let was_open = self.overlays.stack().contains(effective_key);
+        let entry = OverlayEntry::modal(effective_key, spec.card_rect, spec.scoped_focus.clone());
+        let _ = self
+            .overlays
+            .open_declared_with_escape(entry, spec.escape_dismissible, self.focus);
+
+        if let Some(init_key) = spec.initial_focus_key {
+            let current_in_scope = self
+                .focus
+                .focused()
+                .is_some_and(|focused| spec.scoped_focus.contains(&focused));
+            if !was_open || !current_in_scope {
+                let scoped_init = self.scoped_key(init_key);
+                self.focus.focus(scoped_init, FocusCause::Programmatic);
+            }
+        }
+
+        let vp = self.ctx.viewport;
+        let modal_z = self.resolve_modal_z_index(effective_key);
+        let mut scrim_desc = RawNodeDesc::container()
+            .absolute()
+            .size(vp.x, vp.y)
+            .z_index(i32::from(modal_z))
+            .portal_root()
+            .fill_token(u32::from(Token::SCRIM.raw()));
+        if spec.center_children {
+            scrim_desc = scrim_desc.align(Align::Center).justify(Justify::Center);
+        }
+        if spec.scrim_dismissible {
+            scrim_desc = scrim_desc
+                .flags(NodeFlags::INTERACTIVE)
+                .cursor_icon(NodeCursorIcon::Default);
+        }
+
+        self.container(spec.scrim_key, scrim_desc, build)
+    }
+
     /// 沿父链推导当前节点可用的最大折行宽度（逻辑像素）。
     ///
     /// 结合显式祖先像素/百分比宽度、累计水平内边距/边框以及上一帧已求解布局矩形，
@@ -1276,55 +1466,24 @@ impl<'a> ViewBuilder<'a> {
     /// 声明标准确认弹窗（全屏遮罩、严重级别图标、可滚动折行正文、2~3 操作按钮、可选勾选槽位、
     /// `Esc` 控制与高危安全默认焦点）。
     pub fn alert_dialog(&mut self, dialog: StandardAlertDialog) -> NodeId {
-        let effective_key = self.scoped_key(dialog.key);
-        self.declared_overlays.insert(effective_key);
-        if self.overlays.is_dismissed(effective_key) {
-            return self.world.root();
-        }
-
-        let vp = self.ctx.viewport;
-        let card_rect = dialog.resolve_card_rect(vp);
+        let card_rect = dialog.resolve_card_rect(self.ctx.viewport);
         let raw_scope = dialog.focus_scope();
         let scoped_focus: Vec<u64> = raw_scope.iter().map(|&k| self.scoped_key(k)).collect();
-        let was_open = self.overlays.stack().contains(effective_key);
-
-        let entry = OverlayEntry::modal(effective_key, card_rect, scoped_focus.clone());
-        let _ =
-            self.overlays
-                .open_declared_with_escape(entry, dialog.escape_dismissible, self.focus);
-
-        // 首次打开或当前焦点不在弹窗焦点作用域内时，自动落到安全默认焦点；
-        // 高危 `Destructive` 操作严禁将初始焦点落在危险确认按钮上。
-        let current_in_scope = self
-            .focus
-            .focused()
-            .is_some_and(|focused| scoped_focus.contains(&focused));
-        if !was_open || !current_in_scope {
-            if let Some(init_key) = dialog.resolved_initial_focus_key() {
-                let scoped_init = self.scoped_key(init_key);
-                self.focus.focus(scoped_init, FocusCause::Programmatic);
-            }
-        }
-
-        let scrim_key = dialog.resolved_scrim_key();
         let card_key = dialog.resolved_card_key();
-        let modal_z = self.resolve_modal_z_index(effective_key);
-        let mut scrim_desc = RawNodeDesc::container()
-            .absolute()
-            .size(vp.x, vp.y)
-            .z_index(i32::from(modal_z))
-            .portal_root()
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .fill_token(u32::from(Token::SCRIM.raw()));
-        if dialog.scrim_dismissible {
-            scrim_desc = scrim_desc
-                .flags(NodeFlags::INTERACTIVE)
-                .cursor_icon(NodeCursorIcon::Default);
-        }
-
         let is_destructive = dialog.is_destructive();
-        self.container(scrim_key, scrim_desc, |overlay| {
+        // 高危 `Destructive` 操作严禁将初始焦点落在危险确认按钮上（由 `resolved_initial_focus_key` 强制纠偏）。
+        let spec = ModalScrimSpec {
+            overlay_key: dialog.key,
+            scrim_key: dialog.resolved_scrim_key(),
+            card_rect,
+            scoped_focus,
+            initial_focus_key: dialog.resolved_initial_focus_key(),
+            escape_dismissible: dialog.escape_dismissible,
+            scrim_dismissible: dialog.scrim_dismissible,
+            center_children: true,
+        };
+
+        self.open_modal_scrim_layer(spec, |overlay| {
             let mut card_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::px(card_rect.width()))
@@ -1482,20 +1641,13 @@ impl<'a> ViewBuilder<'a> {
 
     /// 声明标准通用模态框（基于 [`ModalDesc`] 与 [`ModalSizePreset`]）。
     ///
-    /// 统一提供全屏遮罩、视口居中钳制（`vp - 32px`）、可选标题栏与关闭按钮、
+    /// 统一提供全屏遮罩、视口定位与安全区钳制（`vp - 32px`）、可选标题栏与关闭按钮、
     /// 内容区闭包以及 `Esc` / 遮罩点击控制；保留 [`Self::modal_scrim`] 兼容老代码。
     pub fn modal(&mut self, modal: StandardModal, build: impl FnOnce(&mut Self)) -> NodeId {
-        let effective_key = self.scoped_key(modal.key);
-        self.declared_overlays.insert(effective_key);
-        if self.overlays.is_dismissed(effective_key) {
-            return self.world.root();
-        }
-
-        let vp = self.ctx.viewport;
-        let card_rect = modal.resolve_card_rect(vp);
-        let scrim_key = modal.resolved_scrim_key();
+        let card_rect = modal.resolve_card_rect(self.ctx.viewport);
         let card_key = modal.resolved_card_key();
         let close_key = modal.resolved_close_key();
+        let is_centered = matches!(modal.placement, ModalPlacement::Center);
 
         let mut scoped_focus: Vec<u64> = modal
             .focus_scope
@@ -1509,26 +1661,6 @@ impl<'a> ViewBuilder<'a> {
             }
         }
 
-        let entry = OverlayEntry::modal(effective_key, card_rect, scoped_focus);
-        let _ =
-            self.overlays
-                .open_declared_with_escape(entry, modal.escape_dismissible, self.focus);
-
-        let modal_z = self.resolve_modal_z_index(effective_key);
-        let mut scrim_desc = RawNodeDesc::container()
-            .absolute()
-            .size(vp.x, vp.y)
-            .z_index(i32::from(modal_z))
-            .portal_root()
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .fill_token(u32::from(Token::SCRIM.raw()));
-        if modal.scrim_dismissible {
-            scrim_desc = scrim_desc
-                .flags(NodeFlags::INTERACTIVE)
-                .cursor_icon(NodeCursorIcon::Default);
-        }
-
         let show_header = modal.title.is_some() || modal.show_close_button;
         let a11y_label = if !modal.label.is_empty() {
             modal.label.clone()
@@ -1536,11 +1668,20 @@ impl<'a> ViewBuilder<'a> {
             modal.title.clone().unwrap_or_default()
         };
 
-        self.container(scrim_key, scrim_desc, |overlay| {
+        let spec = ModalScrimSpec {
+            overlay_key: modal.key,
+            scrim_key: modal.resolved_scrim_key(),
+            card_rect,
+            scoped_focus,
+            initial_focus_key: None,
+            escape_dismissible: modal.escape_dismissible,
+            scrim_dismissible: modal.scrim_dismissible,
+            center_children: is_centered,
+        };
+
+        self.open_modal_scrim_layer(spec, |overlay| {
             let mut card_desc = RawNodeDesc::container()
                 .column()
-                .width(Dim::px(card_rect.width()))
-                .height(Dim::px(card_rect.height()))
                 .padding(Edges::ZERO)
                 .gap(0.0)
                 .radius(modal.radius)
@@ -1548,6 +1689,19 @@ impl<'a> ViewBuilder<'a> {
                 .cursor_icon(NodeCursorIcon::Default)
                 .fill_token(u32::from(Token::OVERLAY_BG.raw()))
                 .border(u32::from(Token::CARD_BORDER.raw()), MODAL_BORDER_WIDTH);
+            if is_centered {
+                card_desc = card_desc
+                    .width(Dim::px(card_rect.width()))
+                    .height(Dim::px(card_rect.height()));
+            } else {
+                // 非居中定位直接按 `card_rect` 绝对落点，保证与 `OverlayEntry::modal` 坐标完全一致。
+                card_desc = card_desc.absolute().bounds(
+                    card_rect.origin.x,
+                    card_rect.origin.y,
+                    card_rect.width(),
+                    card_rect.height(),
+                );
+            }
             card_desc.shadow_blur = MODAL_SHADOW;
 
             overlay.container(card_key, card_desc, |card| {

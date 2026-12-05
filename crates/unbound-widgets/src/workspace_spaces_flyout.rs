@@ -11,7 +11,6 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -21,13 +20,10 @@ use crate::color_swatch::{ColorSwatchDesc, emit_color_swatch};
 use crate::inline_editable_text::{
     EditTrigger, InlineEditableTextDesc, InlineEditableTextState, emit_inline_editable_text,
 };
-use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
+use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
 use crate::primitive::{glyphs, outlined, surface};
-use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::shell::{ShellIcon, emit_shell_icon_primitives};
-use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
-};
+use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
 
 /// 浮层默认宽度（逻辑像素）。
 pub const WORKSPACE_SPACES_FLYOUT_WIDTH: f32 = 340.0;
@@ -335,16 +331,17 @@ impl WorkspaceSpacesFlyoutWidget {
         let list_h = list_rows_h.min(max_list_h);
         let desired_h = (fixed_h + list_h).min(WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT);
 
-        let placed = place_anchored_popup_detailed(
+        let frame = AnchoredFlyoutFrame::place(
             self.anchor_rect,
             Vec2::new(WORKSPACE_SPACES_FLYOUT_WIDTH, desired_h),
             self.viewport,
             Placement::BottomStart,
+            workspace_spaces_flyout_style(),
         );
-        let popup_rect = placed.rect;
-        let inner_x = popup_rect.origin.x + pad;
-        let inner_w = (popup_rect.width() - pad * 2.0).max(40.0);
-        let mut cursor_y = popup_rect.origin.y + pad;
+        let popup_rect = frame.popup_rect();
+        let inner_x = frame.inner_rect.origin.x;
+        let inner_w = frame.inner_rect.width();
+        let mut cursor_y = frame.inner_rect.origin.y;
 
         let header_rect = Rect::new(inner_x, cursor_y, inner_w, WORKSPACE_SPACES_HEADER_HEIGHT);
         cursor_y += WORKSPACE_SPACES_HEADER_HEIGHT + 4.0;
@@ -403,22 +400,10 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
 
         let geom = self.compute_geometry();
         let overlay_key = workspace_spaces_flyout_overlay_node(self.base_key);
-        let mut overlay = OverlaySurface::popover(overlay_key, geom.popup_rect);
-        overlay.backdrop =
-            BackdropRequest::new(overlay_key, geom.popup_rect, WORKSPACE_SPACES_FLYOUT_BLUR);
-
         // 1. 浮层应用内亚克力半透明底板与描边。
-        let mut bg = outlined(
-            geom.popup_rect,
-            WORKSPACE_SPACES_FLYOUT_RADIUS,
-            Token::OVERLAY_BG,
-            Token::CARD_BORDER,
-            1.0,
-            0.0,
-            0,
-        );
-        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, 0.94);
-        overlay.primitives.push(bg);
+        let mut overlay =
+            AnchoredFlyoutFrame::from_rect(geom.popup_rect, workspace_spaces_flyout_style())
+                .build_popover_surface(overlay_key);
 
         // 2. 顶区标题与空间数量摘要。
         let title_r = Rect::new(
@@ -465,38 +450,23 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             &mut overlay.payloads,
         );
 
-        // 3. 空间列表滚动区域：显式声明 ScrollPersistence::Ephemeral（ADR-0062）。
+        // 3. 空间列表滚动区域：通过 FixedRowVirtualWindow 显式注册 ScrollPersistence::Ephemeral（ADR-0062）并裁剪视口。
         let row_h = WORKSPACE_SPACES_ROW_HEIGHT;
-        let total_content_height = (self.spaces.len().max(1) as f32) * row_h;
-        let scroll_node = workspace_spaces_flyout_scroll_node(self.base_key);
-        out.scroll_areas.push(ScrollableArea::vertical(
-            scroll_node,
+        let window = FixedRowVirtualWindow::new(
             geom.list_viewport,
-            total_content_height,
-            ScrollPersistence::Ephemeral,
-        ));
+            row_h,
+            self.spaces.len(),
+            self.state.scroll_y,
+        );
+        let scroll_node = workspace_spaces_flyout_scroll_node(self.base_key);
+        window.register_ephemeral_scroll(scroll_node, &mut out);
 
-        let max_scroll = (total_content_height - geom.list_viewport.height()).max(0.0);
-        let scroll_y = self.state.scroll_y.clamp(0.0, max_scroll);
-        let first_visible = (scroll_y / row_h).floor().max(0.0) as usize;
-        let visible_slots =
-            ((geom.list_viewport.height() / row_h).ceil().max(0.0) as usize).saturating_add(1);
-        let last_visible = first_visible
-            .saturating_add(visible_slots)
-            .min(self.spaces.len());
-
-        for (offset, entry) in self.spaces[first_visible..last_visible].iter().enumerate() {
-            let idx = first_visible + offset;
-            let y = geom.list_viewport.origin.y + idx as f32 * row_h - scroll_y;
-            let row_rect = Rect::new(
-                geom.list_viewport.origin.x,
-                y,
-                geom.list_viewport.width(),
-                row_h - 2.0,
-            );
-            if row_rect.max().y <= geom.list_viewport.origin.y
-                || row_rect.origin.y >= geom.list_viewport.max().y
-            {
+        let list_clip_idx = window.push_viewport_clip(&mut overlay);
+        let list_prim_start = overlay.primitives.len();
+        for (offset, entry) in self.spaces[window.visible_range()].iter().enumerate() {
+            let idx = window.first_visible + offset;
+            let row_rect = window.row_rect_with_height(idx, row_h - 2.0);
+            if !window.is_row_visible(row_rect) {
                 continue;
             }
 
@@ -709,6 +679,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             ));
             overlay.focus_order.push(item_node);
         }
+        window.apply_viewport_clip(&mut overlay, list_prim_start, list_clip_idx);
 
         // 4. 可选内联新建/编辑区：复用 InlineEditableText + ColorSwatch。
         if let Some(editor_r) = geom.editor_rect {
@@ -754,16 +725,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 },
                 &label_glyphs,
             );
-            let mut edit_out = edit_out;
-            if let Some(hit) = edit_out.hit.take() {
-                overlay.hits.push(hit);
-            }
-            overlay.hits.extend(core::mem::take(&mut edit_out.sub_hits));
-            if let Some(a11y) = edit_out.a11y.take() {
-                overlay.a11y.push((input_node, a11y));
-            }
-            overlay.append_child_primitives(edit_out);
-            overlay.focus_order.push(input_node);
+            overlay.append_child_output(input_node, edit_out);
 
             // 图标选择行。
             let icon_y = editor_r.origin.y + 42.0;
@@ -824,14 +786,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 let swatch_node = workspace_spaces_flyout_color_node(self.base_key, idx);
                 let swatch_out =
                     emit_color_swatch(swatch_node, &swatch_desc, ControlState::default());
-                let mut swatch_out = swatch_out;
-                if let Some(hit) = swatch_out.hit.take() {
-                    overlay.hits.push(hit);
-                }
-                if let Some(a11y) = swatch_out.a11y.take() {
-                    overlay.a11y.push((swatch_node, a11y));
-                }
-                overlay.append_child_primitives(swatch_out);
+                overlay.append_child_output(swatch_node, swatch_out);
             }
 
             // 确认 / 取消按钮。
@@ -972,9 +927,18 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
     }
 }
 
+#[must_use]
+fn workspace_spaces_flyout_style() -> AnchoredFlyoutStyle {
+    AnchoredFlyoutStyle::default()
+        .with_corner_radius(WORKSPACE_SPACES_FLYOUT_RADIUS)
+        .with_padding(WORKSPACE_SPACES_FLYOUT_PADDING)
+        .with_blur_radius(WORKSPACE_SPACES_FLYOUT_BLUR)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scroll::ScrollPersistence;
 
     fn sample_entries() -> Vec<WorkspaceSpaceFlyoutEntry> {
         vec![
