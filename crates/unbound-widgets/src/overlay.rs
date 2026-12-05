@@ -620,6 +620,293 @@ pub fn acrylic_surface_primitives(
     ]
 }
 
+/// 锚定亚克力浮层壳默认模糊半径（逻辑像素，ADR-0069）。
+pub const ANCHORED_FLYOUT_DEFAULT_BLUR: f32 = 16.0;
+
+/// 锚定亚克力浮层壳默认底板不透明度。
+pub const ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY: f32 = 0.94;
+
+/// 锚定亚克力浮层壳（[`AnchoredFlyoutFrame`]）的视觉与布局样式配置。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AnchoredFlyoutStyle {
+    /// 浮层圆角半径（逻辑像素，默认对齐 [`ACRYLIC_OVERLAY_RADIUS`] = `8.0`）。
+    pub corner_radius: f32,
+    /// 浮层四边内边距（逻辑像素，默认 `8.0`）。
+    pub padding: f32,
+    /// 应用内亚克力模糊半径（逻辑像素，默认 `16.0`；`<= 0.0` 时不发射背板模糊请求）。
+    pub blur_radius: f32,
+    /// 浮层底板填充令牌（默认 [`unbound_theme::Token::OVERLAY_BG`]）。
+    pub fill_token: unbound_theme::Token,
+    /// 浮层外框描边令牌（默认 [`unbound_theme::Token::CARD_BORDER`]）。
+    pub border_token: unbound_theme::Token,
+    /// 浮层底板描边宽度（逻辑像素，默认 `1.0`）。
+    pub border_width: f32,
+    /// 浮层底板海拔阴影模糊半径（逻辑像素，默认 `0.0`；大于 `0.0` 时在底板下方发射阴影图元）。
+    pub shadow_blur: f32,
+    /// 浮层底板不透明度（默认 `0.94`）。
+    pub surface_opacity: f32,
+}
+
+impl Default for AnchoredFlyoutStyle {
+    fn default() -> Self {
+        Self {
+            corner_radius: ACRYLIC_OVERLAY_RADIUS,
+            padding: 8.0,
+            blur_radius: ANCHORED_FLYOUT_DEFAULT_BLUR,
+            fill_token: unbound_theme::Token::OVERLAY_BG,
+            border_token: unbound_theme::Token::CARD_BORDER,
+            border_width: 1.0,
+            shadow_blur: 0.0,
+            surface_opacity: ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY,
+        }
+    }
+}
+
+impl AnchoredFlyoutStyle {
+    /// 设置浮层圆角半径。
+    #[must_use]
+    pub const fn with_corner_radius(mut self, corner_radius: f32) -> Self {
+        self.corner_radius = corner_radius;
+        self
+    }
+
+    /// 设置浮层四边内边距。
+    #[must_use]
+    pub const fn with_padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    /// 设置应用内亚克力模糊半径。
+    #[must_use]
+    pub const fn with_blur_radius(mut self, blur_radius: f32) -> Self {
+        self.blur_radius = blur_radius;
+        self
+    }
+
+    /// 设置底板海拔阴影模糊半径（大于 `0.0` 时在底板下方发射 `PrimType::Shadow`）。
+    #[must_use]
+    pub const fn with_shadow_blur(mut self, shadow_blur: f32) -> Self {
+        self.shadow_blur = shadow_blur;
+        self
+    }
+}
+
+/// 锚定亚克力浮层壳：统一封装锚定防越界定位、内边距内容区推导与亚克力底板 [`crate::OverlaySurface`] 构建。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AnchoredFlyoutFrame {
+    /// 经 [`place_anchored_popup_detailed`] 计算后的防越界定位结果。
+    pub placed: PlacedPopup,
+    /// 扣除四边 `padding` 后的内部内容矩形（宽度下限 `40.0`、高度下限 `0.0`）。
+    pub inner_rect: Rect,
+    /// 浮层壳视觉与内边距样式配置。
+    pub style: AnchoredFlyoutStyle,
+}
+
+impl AnchoredFlyoutFrame {
+    /// 基于锚点矩形、期望尺寸、窗口视口、期望方向与样式计算防越界浮层壳几何。
+    #[must_use]
+    pub fn place(
+        anchor: Rect,
+        desired_size: Vec2,
+        viewport: Rect,
+        placement: Placement,
+        style: AnchoredFlyoutStyle,
+    ) -> Self {
+        let placed = place_anchored_popup_detailed(anchor, desired_size, viewport, placement);
+        Self::from_placed(placed, style)
+    }
+
+    /// 从既有弹窗边界矩形与样式构造浮层壳（适用于已先行计算 `popup_rect` 的发射阶段）。
+    #[must_use]
+    pub fn from_rect(popup_rect: Rect, style: AnchoredFlyoutStyle) -> Self {
+        let placed = PlacedPopup {
+            rect: popup_rect,
+            chosen_placement: Placement::BottomStart,
+            arrow_tip: popup_rect.origin,
+        };
+        Self::from_placed(placed, style)
+    }
+
+    #[must_use]
+    fn from_placed(placed: PlacedPopup, style: AnchoredFlyoutStyle) -> Self {
+        let pad = style.padding.max(0.0);
+        let inner_rect = Rect::new(
+            placed.rect.origin.x + pad,
+            placed.rect.origin.y + pad,
+            (placed.rect.width() - pad * 2.0).max(40.0),
+            (placed.rect.height() - pad * 2.0).max(0.0),
+        );
+        Self {
+            placed,
+            inner_rect,
+            style,
+        }
+    }
+
+    /// 返回浮层外框矩形（`self.placed.rect`）。
+    #[must_use]
+    pub const fn popup_rect(&self) -> Rect {
+        self.placed.rect
+    }
+
+    /// 构建标准锚定亚克力 [`crate::OverlaySurface`]（`OverlayKind::Popover` + `BackdropRequest` + 底板/描边/可选阴影图元）。
+    #[must_use]
+    pub fn build_popover_surface(&self, overlay_key: u64) -> crate::OverlaySurface {
+        use unbound_gpu::{GpuPrimitiveInstance, PrimType, SubElement};
+        use unbound_theme::Token;
+
+        let popup_rect = self.placed.rect;
+        let mut overlay = crate::OverlaySurface::popover(overlay_key, popup_rect);
+        if let Some(backdrop) = BackdropRequest::new(overlay_key, popup_rect, self.style.blur_radius)
+        {
+            overlay.backdrop = Some(backdrop.with_corner_radius(self.style.corner_radius));
+        }
+        if self.style.shadow_blur > 0.0 {
+            overlay.primitives.push(crate::primitive::instance(
+                popup_rect,
+                [self.style.corner_radius; 4],
+                Token::NONE,
+                Token::NONE,
+                0.0,
+                self.style.shadow_blur,
+                PrimType::Shadow,
+                SubElement::Shadow,
+                0,
+            ));
+        }
+        let mut bg = crate::primitive::outlined(
+            popup_rect,
+            self.style.corner_radius,
+            self.style.fill_token,
+            self.style.border_token,
+            self.style.border_width,
+            0.0,
+            0,
+        );
+        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, self.style.surface_opacity);
+        overlay.primitives.push(bg);
+        overlay
+    }
+}
+
+/// 固定行高浮层列表的虚拟滚动窗（遵循 ADR-0062，显式使用 [`crate::scroll::ScrollPersistence::Ephemeral`]）。
+///
+/// 统一封装总内容高度计算、滚动偏移钳制、可见区间 `[first_visible..end_visible]`、
+/// [`crate::scroll::ScrollableArea`] 注册与浮层列表视口裁剪。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FixedRowVirtualWindow {
+    /// 列表可视滚动视口矩形。
+    pub viewport: Rect,
+    /// 单行固定高度（逻辑像素，至少为 `1.0`）。
+    pub row_height: f32,
+    /// 列表总行数。
+    pub item_count: usize,
+    /// 滚动内容总高度（空列表时保留 1 行高度以便显示空态文案）。
+    pub total_content_height: f32,
+    /// 允许的最大纵向滚动偏移。
+    pub max_scroll: f32,
+    /// 钳制至 `[0.0, max_scroll]` 后的有效纵向滚动偏移。
+    pub scroll_y: f32,
+    /// 当前可见窗口起始行索引（含）。
+    pub first_visible: usize,
+    /// 当前可见窗口结束行索引（不含，已钳制至 `item_count`）。
+    pub end_visible: usize,
+}
+
+impl FixedRowVirtualWindow {
+    /// 根据视口矩形、固定行高、总行数与当前滚动偏移构造虚拟滚动窗。
+    #[must_use]
+    pub fn new(viewport: Rect, row_height: f32, item_count: usize, scroll_y: f32) -> Self {
+        let row_height = row_height.max(1.0);
+        let total_content_height = (item_count.max(1) as f32) * row_height;
+        let max_scroll = (total_content_height - viewport.height()).max(0.0);
+        let scroll_y = scroll_y.clamp(0.0, max_scroll);
+        let first_visible = (scroll_y / row_height).floor().max(0.0) as usize;
+        let visible_slots =
+            ((viewport.height() / row_height).ceil().max(0.0) as usize).saturating_add(1);
+        let end_visible = first_visible.saturating_add(visible_slots).min(item_count);
+        Self {
+            viewport,
+            row_height,
+            item_count,
+            total_content_height,
+            max_scroll,
+            scroll_y,
+            first_visible,
+            end_visible,
+        }
+    }
+
+    /// 返回可直接用于切片索引的可见行范围 `first_visible..end_visible`。
+    #[must_use]
+    pub const fn visible_range(&self) -> core::ops::Range<usize> {
+        self.first_visible..self.end_visible
+    }
+
+    /// 计算第 `index` 行在当前滚动偏移下的完整行矩形。
+    #[must_use]
+    pub fn row_rect(&self, index: usize) -> Rect {
+        self.row_rect_with_height(index, self.row_height)
+    }
+
+    /// 计算第 `index` 行在当前滚动偏移下指定视觉高度（如留出 2px 行间隙）的矩形。
+    #[must_use]
+    pub fn row_rect_with_height(&self, index: usize, visual_height: f32) -> Rect {
+        let y = self.viewport.origin.y + index as f32 * self.row_height - self.scroll_y;
+        Rect::new(
+            self.viewport.origin.x,
+            y,
+            self.viewport.width(),
+            visual_height.max(0.0),
+        )
+    }
+
+    /// 判断给定行矩形是否与列表视口存在纵向交集。
+    #[must_use]
+    pub fn is_row_visible(&self, row_rect: Rect) -> bool {
+        row_rect.max().y > self.viewport.origin.y && row_rect.origin.y < self.viewport.max().y
+    }
+
+    /// 向 [`crate::WidgetOutput`] 注册瞬态纵向滚动区域（显式声明 [`crate::scroll::ScrollPersistence::Ephemeral`]，ADR-0062）。
+    pub fn register_ephemeral_scroll(&self, scroll_node: u64, out: &mut crate::WidgetOutput) {
+        out.scroll_areas.push(crate::scroll::ScrollableArea::vertical(
+            scroll_node,
+            self.viewport,
+            self.total_content_height,
+            crate::scroll::ScrollPersistence::Ephemeral,
+        ));
+    }
+
+    /// 在浮层局部裁剪表中登记列表视口 AABB 裁剪节点并返回其局部索引。
+    pub fn push_viewport_clip(&self, overlay: &mut crate::OverlaySurface) -> u32 {
+        let clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(unbound_gpu::CLIP_NONE - 1);
+        overlay.clips.push(unbound_gpu::GpuClipNode::from_aabb([
+            self.viewport.origin.x,
+            self.viewport.origin.y,
+            self.viewport.max().x,
+            self.viewport.max().y,
+        ]));
+        clip_idx
+    }
+
+    /// 将 `overlay.primitives[prim_start..]` 中尚未设置局部裁剪的图元绑定到 `clip_idx`。
+    pub fn apply_viewport_clip(
+        &self,
+        overlay: &mut crate::OverlaySurface,
+        prim_start: usize,
+        clip_idx: u32,
+    ) {
+        if let Some(slice) = overlay.primitives.get_mut(prim_start..) {
+            for prim in slice {
+                if prim.clip_idx == unbound_gpu::CLIP_NONE {
+                    prim.clip_idx = clip_idx;
+                }
+            }
+        }
+    }
+}
+
 /// 浮层条目的类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
@@ -1595,5 +1882,100 @@ mod tests {
         assert!(!stack.contains(1));
         assert!(stack.contains(2));
         assert_eq!(stack.close_on_escape(), None);
+    }
+
+    #[test]
+    fn anchored_flyout_frame_flips_at_viewport_edge_and_emits_acrylic_popover_surface() {
+        let vp = viewport();
+        // 锚点紧贴窗口底边，BottomStart 向下展开必然溢出，应自动翻转至 TopStart 并保持在视口内。
+        let anchor = Rect::new(40.0, 680.0, 32.0, 28.0);
+        let style = AnchoredFlyoutStyle::default().with_shadow_blur(ACRYLIC_OVERLAY_SHADOW);
+        let frame = AnchoredFlyoutFrame::place(
+            anchor,
+            Vec2::new(336.0, 240.0),
+            vp,
+            Placement::BottomStart,
+            style,
+        );
+
+        assert_eq!(frame.placed.chosen_placement, Placement::TopStart);
+        assert_contained(frame.popup_rect(), vp);
+        assert!((frame.inner_rect.origin.x - (frame.popup_rect().origin.x + 8.0)).abs() < 0.01);
+        assert!((frame.inner_rect.width() - (frame.popup_rect().width() - 16.0)).abs() < 0.01);
+
+        let surface = frame.build_popover_surface(0xCAFE);
+        assert_eq!(surface.key, 0xCAFE);
+        assert_eq!(surface.kind, OverlayKind::Popover);
+        assert_eq!(surface.bounds, frame.popup_rect());
+        let backdrop = surface
+            .backdrop
+            .expect("default blur_radius = 16.0 should emit BackdropRequest");
+        assert!((backdrop.blur - ANCHORED_FLYOUT_DEFAULT_BLUR).abs() < 0.01);
+        assert_eq!(backdrop.corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
+        // shadow_blur > 0 时应同时发射阴影与底板两个图元。
+        assert_eq!(surface.primitives.len(), 2);
+        assert_eq!(
+            surface.primitives[0].prim_type(),
+            unbound_gpu::data::PrimType::Shadow
+        );
+        assert_eq!(
+            surface.primitives[1].prim_type(),
+            unbound_gpu::data::PrimType::RoundedRect
+        );
+    }
+
+    #[test]
+    fn fixed_row_virtual_window_computes_bounds_clamps_scroll_and_clips_ephemeral_list() {
+        let list_vp = Rect::new(16.0, 100.0, 320.0, 160.0);
+
+        // 1. 空列表：保留 1 行高度以便显示空态文案，但可见区间为空 `0..0`。
+        let empty_win = FixedRowVirtualWindow::new(list_vp, 32.0, 0, 50.0);
+        assert_eq!(empty_win.visible_range(), 0..0);
+        assert!((empty_win.total_content_height - 32.0).abs() < 0.01);
+        assert!(empty_win.scroll_y.abs() < 0.01);
+
+        // 2. 常规长列表：100 行 * 32px = 3200px，视口 160px（5 行），滚动 64px（2 行）。
+        let mid_win = FixedRowVirtualWindow::new(list_vp, 32.0, 100, 64.0);
+        assert!((mid_win.max_scroll - 3040.0).abs() < 0.01);
+        assert_eq!(mid_win.first_visible, 2);
+        assert_eq!(mid_win.end_visible, 8);
+        assert!(mid_win.is_row_visible(mid_win.row_rect(2)));
+        assert!(!mid_win.is_row_visible(mid_win.row_rect(7)));
+
+        // 3. 越界滚动偏移自动钳制至 [0.0, max_scroll]。
+        let neg_win = FixedRowVirtualWindow::new(list_vp, 32.0, 100, -120.0);
+        assert!(neg_win.scroll_y.abs() < 0.01);
+        assert_eq!(neg_win.first_visible, 0);
+
+        let over_win = FixedRowVirtualWindow::new(list_vp, 32.0, 100, 99_999.0);
+        assert!((over_win.scroll_y - 3040.0).abs() < 0.01);
+        assert_eq!(over_win.visible_range(), 95..100);
+
+        // 4. 注册瞬态滚动区（ADR-0062）并验证视口裁剪仅绑定新发射的 CLIP_NONE 图元。
+        let mut out = crate::WidgetOutput::default();
+        mid_win.register_ephemeral_scroll(0x5555, &mut out);
+        assert_eq!(out.scroll_areas.len(), 1);
+        assert_eq!(
+            out.scroll_areas[0].persistence,
+            crate::scroll::ScrollPersistence::Ephemeral
+        );
+
+        let mut overlay = crate::OverlaySurface::popover(0x5556, list_vp);
+        overlay
+            .primitives
+            .push(unbound_gpu::GpuPrimitiveInstance::default());
+        let clip_idx = mid_win.push_viewport_clip(&mut overlay);
+        let prim_start = overlay.primitives.len();
+        overlay
+            .primitives
+            .push(unbound_gpu::GpuPrimitiveInstance::default());
+        mid_win.apply_viewport_clip(&mut overlay, prim_start, clip_idx);
+
+        assert_eq!(overlay.primitives[0].clip_idx, unbound_gpu::CLIP_NONE);
+        assert_eq!(overlay.primitives[1].clip_idx, clip_idx);
+        assert_eq!(
+            overlay.clips[clip_idx as usize].aabb_clip,
+            [16.0, 100.0, 336.0, 260.0]
+        );
     }
 }
