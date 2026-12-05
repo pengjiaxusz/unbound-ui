@@ -3085,8 +3085,8 @@ where
         }
         WidgetCatalogId::FontIcon => {
             let icon_r = Rect::new(o.x, o.y, 32.0, 32.0);
-            let desc = IconDesc::new(icon_r, 1, Token::PRIMARY);
-            let mut out = crate::image::emit_icon(node, &desc, state);
+            let desc = crate::font_icon::FontIconDesc::default_parity(icon_r);
+            let mut out = crate::font_icon::emit_font_icon(node, &desc, state);
             // 绘制矢量对勾图标，保证无外部图集时清晰可见
             out.primitives.push(crate::primitive::outlined(
                 icon_r,
@@ -3095,7 +3095,7 @@ where
                 Token::PRIMARY,
                 1.0,
                 0.0,
-                desc.z,
+                desc.z as u16,
             ));
             let cx = icon_r.center().x;
             let cy = icon_r.center().y;
@@ -3104,7 +3104,7 @@ where
                 [cx - 1.5, cy + 5.0],
                 2.0,
                 Token::PRIMARY,
-                desc.z + 1,
+                (desc.z as u16) + 1,
                 &mut out.primitives,
                 &mut out.payloads,
             );
@@ -3113,7 +3113,7 @@ where
                 [cx + 6.5, cy - 4.5],
                 2.0,
                 Token::PRIMARY,
-                desc.z + 1,
+                (desc.z as u16) + 1,
                 &mut out.primitives,
                 &mut out.payloads,
             );

@@ -26,6 +26,7 @@ pub mod docking_overlay;
 pub mod drag_hud;
 pub mod draw_list;
 pub mod ergonomics;
+pub mod icon_renderer;
 pub mod inventory;
 pub mod marquee;
 pub mod primitive;
@@ -162,10 +163,14 @@ pub use draw_list::{
     emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
     triangulate_polygon,
 };
+pub use font_icon::{FontIconDesc, emit_font_icon, emit_font_icon_with_shaper};
+pub use icon_renderer::{
+    SystemIconExtractor, emit_animated_icon_source, emit_icon_source, emit_icon_source_with_shaper,
+};
 pub use shell::{
     AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIcon, ShellIconDesc,
-    WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
-    emit_shell_icon_primitives, emit_widget_icon_primitives,
+    WidgetIcon, emit_brand_badge, emit_duotone_preset_primitives, emit_feature_card,
+    emit_hero_backdrop, emit_icon_button, emit_shell_icon_primitives, emit_widget_icon_primitives,
 };
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
@@ -474,6 +479,7 @@ define_widget_catalog! {
         rich_text_block_overflow,
         radio_buttons,
         app_bar_element_container,
+        font_icon,
         symbol_icon,
         bitmap_icon,
         path_icon,
@@ -551,7 +557,7 @@ define_widget_catalog! {
         HotkeyInput => hotkey_input,
         HoverCard => hover_card,
         HyperlinkButton => hyperlink_button,
-        FontIcon => image,
+        FontIcon => font_icon,
         Image => image,
         LoadingOverlay => spinner,
         Masonry => masonry,
@@ -1557,8 +1563,6 @@ pub type FlipViewDesc = CarouselDesc;
 pub type PersonPictureDesc = AvatarDesc;
 /// WinUI 3 `StackPanel` 的规范名别名。
 pub type StackPanelDesc = StackDesc;
-/// WinUI 3 `FontIcon` 的规范名别名。
-pub type FontIconDesc = IconDesc;
 /// WinUI 3 `ContentDialog` 的规范名别名。
 pub type ContentDialogDesc = ModalDesc;
 /// WinUI 3 `Flyout` 的规范名别名。

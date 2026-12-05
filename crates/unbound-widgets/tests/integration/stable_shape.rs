@@ -297,7 +297,7 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::Chip => "badge",
         WidgetCatalogId::EmptyState => "hover_card",
         WidgetCatalogId::GradientEditor => "curve_editor",
-        WidgetCatalogId::FontIcon => "image",
+        WidgetCatalogId::FontIcon => "font_icon",
         WidgetCatalogId::LoadingOverlay => "spinner",
         WidgetCatalogId::NinePatch => "image",
         WidgetCatalogId::StackPanel => "containers",

@@ -5,6 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_icons::{AnimatedIconPreset, AnimatedIconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -23,8 +24,12 @@ const STROKE_THICKNESS: f32 = 1.75;
 pub struct AnimatedIconDesc {
     /// 图标外框矩形。
     pub rect: Rect,
+    /// 动画预设种类。
+    pub preset: AnimatedIconPreset,
     /// 关键帧插值进度（`0.0..=1.0`）。
     pub progress: f32,
+    /// 是否遵守系统减少动态效果（降级为静态关键帧）。
+    pub reduced_motion: bool,
     /// 基础绘制顺序键。
     pub z: f32,
 }
@@ -35,9 +40,37 @@ impl AnimatedIconDesc {
     pub fn new(rect: Rect) -> Self {
         Self {
             rect,
+            preset: AnimatedIconPreset::MenuToBack,
             progress: 0.0,
+            reduced_motion: false,
             z: 100.0,
         }
+    }
+
+    /// 从统一图标源 [`AnimatedIconSource`] 创建动态图标描述符。
+    #[must_use]
+    pub fn from_source(rect: Rect, source: AnimatedIconSource) -> Self {
+        Self {
+            rect,
+            preset: source.preset,
+            progress: source.progress.clamp(0.0, 1.0),
+            reduced_motion: source.reduced_motion,
+            z: 100.0,
+        }
+    }
+
+    /// 设置动画预设种类。
+    #[must_use]
+    pub const fn with_preset(mut self, preset: AnimatedIconPreset) -> Self {
+        self.preset = preset;
+        self
+    }
+
+    /// 设置减少动态效果降级标志。
+    #[must_use]
+    pub const fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
+        self.reduced_motion = reduced_motion;
+        self
     }
 
     /// 设置关键帧插值进度（自动钳制到 `0.0..=1.0`）。
@@ -126,7 +159,8 @@ pub fn emit_animated_icon(
     let cy = desc.rect.origin.y + desc.rect.height() * 0.5;
     let half_w = (desc.rect.width() * 0.28).max(4.0);
     let step_y = (desc.rect.height() * 0.18).max(3.0);
-    let shift = desc.progress.clamp(0.0, 1.0) * (half_w * 0.35);
+    let eff = AnimatedIconSource::new(desc.preset, desc.progress).with_reduced_motion(desc.reduced_motion).effective_progress(false);
+    let shift = eff * (half_w * 0.35);
     let glyph_z = base_z.saturating_add(1);
 
     // 上、中、下 3 条水平菜单/方向矢量线，随关键帧进度微调端点。

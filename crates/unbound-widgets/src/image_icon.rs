@@ -5,6 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_icons::ImageIconSource;
 use unbound_input::{HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -23,6 +24,8 @@ const LAYER_RADIUS: f32 = 0.0;
 pub struct ImageIconDesc {
     /// 图标外框矩形。
     pub rect: Rect,
+    /// 可选全彩图像数据源（供图集/纹理管线消费）。
+    pub source: Option<ImageIconSource>,
     /// 基础绘制顺序键。
     pub z: f32,
 }
@@ -31,7 +34,21 @@ impl ImageIconDesc {
     /// 创建全彩图像图标描述符。
     #[must_use]
     pub fn new(rect: Rect) -> Self {
-        Self { rect, z: 100.0 }
+        Self {
+            rect,
+            source: None,
+            z: 100.0,
+        }
+    }
+
+    /// 从统一图标源 [`ImageIconSource`] 创建全彩图像图标描述符。
+    #[must_use]
+    pub fn from_source(rect: Rect, source: ImageIconSource) -> Self {
+        Self {
+            rect,
+            source: Some(source),
+            z: 100.0,
+        }
     }
 
     /// 设置基础绘制顺序键。
