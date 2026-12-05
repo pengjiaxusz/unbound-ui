@@ -111,9 +111,7 @@ pub mod workspace_delegate;
 pub mod workspace_drag;
 pub mod workspace_shell;
 
-pub use unbound_platform::{
-    WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape,
-};
+pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
 pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTransitionTransform};
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。

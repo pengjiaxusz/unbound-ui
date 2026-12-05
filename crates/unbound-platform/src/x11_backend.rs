@@ -1071,11 +1071,7 @@ fn build_x11_region_rectangles(region: Option<&WindowRegion>) -> Vec<Rectangle> 
     rects
 }
 
-fn set_x11_window_region(
-    conn: &XCBConnection,
-    window: X11WindowId,
-    region: Option<&WindowRegion>,
-) {
+fn set_x11_window_region(conn: &XCBConnection, window: X11WindowId, region: Option<&WindowRegion>) {
     let rects = build_x11_region_rectangles(region);
 
     if rects.is_empty() {
@@ -2426,27 +2422,14 @@ mod tests {
         ]);
 
         let rects = build_x11_region_rectangles(Some(&region));
+        let actual: Vec<(i16, i16, u16, u16)> =
+            rects.iter().map(|r| (r.x, r.y, r.width, r.height)).collect();
         assert_eq!(
-            rects,
+            actual,
             vec![
-                Rectangle {
-                    x: 12,
-                    y: -24,
-                    width: 300,
-                    height: 180,
-                },
-                Rectangle {
-                    x: i16::MIN,
-                    y: i16::MAX,
-                    width: u16::MAX,
-                    height: u16::MAX,
-                },
-                Rectangle {
-                    x: i16::MIN,
-                    y: i16::MAX,
-                    width: 1,
-                    height: 1,
-                },
+                (12, -24, 300, 180),
+                (i16::MIN, i16::MAX, u16::MAX, u16::MAX),
+                (i16::MIN, i16::MAX, 1, 1),
             ]
         );
     }
@@ -2474,27 +2457,14 @@ mod tests {
         ]);
 
         let rects = build_x11_region_rectangles(Some(&region));
+        let actual: Vec<(i16, i16, u16, u16)> =
+            rects.iter().map(|r| (r.x, r.y, r.width, r.height)).collect();
         assert_eq!(
-            rects,
+            actual,
             vec![
-                Rectangle {
-                    x: 20,
-                    y: 30,
-                    width: 80,
-                    height: 40,
-                },
-                Rectangle {
-                    x: -30,
-                    y: -15,
-                    width: 80,
-                    height: 80,
-                },
-                Rectangle {
-                    x: i16::MIN,
-                    y: i16::MIN,
-                    width: u16::MAX,
-                    height: u16::MAX,
-                },
+                (20, 30, 80, 40),
+                (-30, -15, 80, 80),
+                (i16::MIN, i16::MIN, u16::MAX, u16::MAX),
             ]
         );
     }

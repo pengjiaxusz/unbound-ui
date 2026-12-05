@@ -6,7 +6,7 @@ use unbound_app::{
     WindowRegionRect, WindowRegionShape,
 };
 use unbound_math::Vec2;
-use unbound_platform::{WindowConfig, WindowId};
+use unbound_platform::{PlatformApp, WindowConfig, WindowId};
 
 struct RegionTestApp {
     initial_region: Option<WindowRegion>,
