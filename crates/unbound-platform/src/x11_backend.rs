@@ -2422,8 +2422,10 @@ mod tests {
         ]);
 
         let rects = build_x11_region_rectangles(Some(&region));
-        let actual: Vec<(i16, i16, u16, u16)> =
-            rects.iter().map(|r| (r.x, r.y, r.width, r.height)).collect();
+        let actual: Vec<(i16, i16, u16, u16)> = rects
+            .iter()
+            .map(|r| (r.x, r.y, r.width, r.height))
+            .collect();
         assert_eq!(
             actual,
             vec![
@@ -2457,8 +2459,10 @@ mod tests {
         ]);
 
         let rects = build_x11_region_rectangles(Some(&region));
-        let actual: Vec<(i16, i16, u16, u16)> =
-            rects.iter().map(|r| (r.x, r.y, r.width, r.height)).collect();
+        let actual: Vec<(i16, i16, u16, u16)> = rects
+            .iter()
+            .map(|r| (r.x, r.y, r.width, r.height))
+            .collect();
         assert_eq!(
             actual,
             vec![

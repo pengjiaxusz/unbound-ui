@@ -115,12 +115,11 @@ pub use unbound_platform::{
     TrayMenuModel, TrayMenuNode, TrayMenuTracker, TrayNotificationSeverity, TrayRgbaFrame,
     TrayStatus, TrayThemeMode, TrayWaker, WindowBackdropMaterial, WindowConfig, WindowId,
     WindowPlacement, WindowPosition, WindowRegion, WindowRegionPoint, WindowRegionRect,
-    WindowRegionShape, default_tray_backend, enumerate_monitor_work_areas,
-    enumerate_monitors, monitor_for_logical_point, monitor_for_physical_point,
-    notification_urgency, open_file, open_file_async, open_files, probe_hwnd_occluded,
-    read_system_accent_color, rects_cover, resolve_activation_event, rgba_to_argb32_be, save_file,
-    save_file_async, select_active_menu, select_best_frame, set_taskbar_progress,
-    system_accent_color,
+    WindowRegionShape, default_tray_backend, enumerate_monitor_work_areas, enumerate_monitors,
+    monitor_for_logical_point, monitor_for_physical_point, notification_urgency, open_file,
+    open_file_async, open_files, probe_hwnd_occluded, read_system_accent_color, rects_cover,
+    resolve_activation_event, rgba_to_argb32_be, save_file, save_file_async, select_active_menu,
+    select_best_frame, set_taskbar_progress, system_accent_color,
 };
 pub use unbound_text::{
     PinyinConfig, PinyinMatch, PinyinMatcher, ShuangpinScheme, TextStyle, global_pinyin_config,
