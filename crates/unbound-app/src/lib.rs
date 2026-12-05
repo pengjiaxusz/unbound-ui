@@ -111,6 +111,7 @@ pub mod workspace_delegate;
 pub mod workspace_drag;
 pub mod workspace_shell;
 
+pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
 pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTransitionTransform};
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
@@ -2498,6 +2499,12 @@ impl AppContext {
     pub fn set_always_on_top(&mut self, topmost: bool) {
         self.pending_window_commands
             .push(WindowCommand::SetAlwaysOnTop(topmost));
+    }
+
+    /// 设置当前原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
+    pub fn set_window_region(&mut self, region: Option<WindowRegion>) {
+        self.pending_window_commands
+            .push(WindowCommand::SetWindowRegion(region));
     }
 
     /// Returns whether the current window is pinned above other windows.
@@ -9107,6 +9114,8 @@ pub enum WindowCommand {
     SetMaximized(bool),
     /// Toggles runtime always-on-top for the current window (standard or floating).
     SetAlwaysOnTop(bool),
+    /// 设置当前原生窗口的物理像素裁剪区域；`None` 表示清除裁剪并恢复完整窗口外形。
+    SetWindowRegion(Option<WindowRegion>),
     /// 切换当前窗口的系统级真全屏状态（Win32 无边框铺满 `rcMonitor` 并支持退出无损还原）。
     SetFullscreen(bool),
     /// 切换指定窗口的系统级真全屏状态（多窗口协调器定向下发）。
@@ -15646,6 +15655,12 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_always_on_top(&mut self, topmost: bool) {
         self.window_commands
             .push(WindowCommand::SetAlwaysOnTop(topmost));
+    }
+
+    /// 设置当前原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
+    pub fn set_window_region(&mut self, region: Option<WindowRegion>) {
+        self.window_commands
+            .push(WindowCommand::SetWindowRegion(region));
     }
 
     /// Requests toggling runtime always-on-top for the specified window (standard or floating).

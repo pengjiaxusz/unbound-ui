@@ -24,9 +24,10 @@ use x11rb::COPY_DEPTH_FROM_PARENT;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event as X11Event;
 use x11rb::protocol::randr::ConnectionExt as RandrConnectionExt;
+use x11rb::protocol::shape;
 use x11rb::protocol::xfixes::ConnectionExt as XfixesConnectionExt;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent, ClipOrdering,
     ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, Font, GrabMode, PropMode,
     Rectangle, SelectionNotifyEvent, Window as X11WindowId, WindowClass,
 };
@@ -53,7 +54,7 @@ use crate::win32_window::{
 };
 use crate::window::{
     ButtonState, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformState, ScreenRect,
-    WindowConfig, apply, resolve_window_placement,
+    WindowConfig, WindowRegion, WindowRegionShape, apply, resolve_window_placement,
 };
 
 const X11_CSD_RESIZE_BORDER: f64 = 8.0;
@@ -90,6 +91,10 @@ enum X11Command {
     SetClickThrough {
         window: X11WindowId,
         click_through: bool,
+    },
+    SetWindowRegion {
+        window: X11WindowId,
+        region: Option<WindowRegion>,
     },
     SetOuterPosition {
         window: X11WindowId,
@@ -432,6 +437,13 @@ impl X11WindowHandle {
         self.send(X11Command::SetClickThrough {
             window: self.shared.xid,
             click_through,
+        });
+    }
+
+    pub(crate) fn set_window_region(&self, region: Option<&WindowRegion>) {
+        self.send(X11Command::SetWindowRegion {
+            window: self.shared.xid,
+            region: region.cloned(),
         });
     }
 
@@ -1000,6 +1012,110 @@ fn set_x11_click_through(conn: &XCBConnection, window: X11WindowId, click_throug
             x11rb::NONE,
         );
     }
+}
+
+fn build_x11_region_rectangles(region: Option<&WindowRegion>) -> Vec<Rectangle> {
+    let mut rects = Vec::new();
+    let Some(region) = region else {
+        return rects;
+    };
+    for shape_item in &region.shapes {
+        match shape_item {
+            WindowRegionShape::Rect(rect) => {
+                if rect.is_empty() {
+                    continue;
+                }
+                let x = rect.x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                let y = rect.y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                let width = rect.width.min(u32::from(u16::MAX)) as u16;
+                let height = rect.height.min(u32::from(u16::MAX)) as u16;
+                rects.push(Rectangle {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            }
+            WindowRegionShape::Polygon(points) => {
+                if points.len() < 3 {
+                    continue;
+                }
+                let mut min_x = i32::MAX;
+                let mut min_y = i32::MAX;
+                let mut max_x = i32::MIN;
+                let mut max_y = i32::MIN;
+                for pt in points {
+                    min_x = min_x.min(pt.x);
+                    min_y = min_y.min(pt.y);
+                    max_x = max_x.max(pt.x);
+                    max_y = max_y.max(pt.y);
+                }
+                let width = i64::from(max_x) - i64::from(min_x);
+                let height = i64::from(max_y) - i64::from(min_y);
+                if width <= 0 || height <= 0 {
+                    continue;
+                }
+                let x = min_x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                let y = min_y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                let width = width.min(i64::from(u16::MAX)) as u16;
+                let height = height.min(i64::from(u16::MAX)) as u16;
+                rects.push(Rectangle {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            }
+        }
+    }
+    rects
+}
+
+fn set_x11_window_region(conn: &XCBConnection, window: X11WindowId, region: Option<&WindowRegion>) {
+    let rects = build_x11_region_rectangles(region);
+
+    if rects.is_empty() {
+        let _ = shape::mask(
+            conn,
+            shape::SO::SET,
+            shape::SK::BOUNDING,
+            window,
+            0,
+            0,
+            x11rb::NONE,
+        );
+        let _ = shape::mask(
+            conn,
+            shape::SO::SET,
+            shape::SK::INPUT,
+            window,
+            0,
+            0,
+            x11rb::NONE,
+        );
+    } else {
+        let _ = shape::rectangles(
+            conn,
+            shape::SO::SET,
+            shape::SK::BOUNDING,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &rects,
+        );
+        let _ = shape::rectangles(
+            conn,
+            shape::SO::SET,
+            shape::SK::INPUT,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &rects,
+        );
+    }
+    let _ = conn.flush();
 }
 
 fn send_net_wm_moveresize(
@@ -1841,6 +1957,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 } => {
                     set_x11_click_through(&conn, window, click_through);
                 }
+                X11Command::SetWindowRegion { window, region } => {
+                    set_x11_window_region(&conn, window, region.as_ref());
+                }
                 X11Command::SetOuterPosition { window, x, y } => {
                     let _ = conn.configure_window(window, &ConfigureWindowAux::new().x(x).y(y));
                 }
@@ -2253,4 +2372,104 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     cursor_cache.destroy_all(&conn);
     let _ = conn.flush();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::{WindowRegionPoint, WindowRegionRect};
+
+    #[test]
+    fn x11_region_rectangles_none_and_all_degenerate_yield_empty() {
+        assert!(build_x11_region_rectangles(None).is_empty());
+        assert!(build_x11_region_rectangles(Some(&WindowRegion::default())).is_empty());
+
+        let degenerate = WindowRegion::from_shapes([
+            WindowRegionShape::Rect(WindowRegionRect::new(0, 0, 0, 100)),
+            WindowRegionShape::Rect(WindowRegionRect::new(0, 0, 100, 0)),
+            WindowRegionShape::Polygon(Vec::new()),
+            WindowRegionShape::Polygon(vec![WindowRegionPoint::new(10, 10)]),
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(0, 0),
+                WindowRegionPoint::new(40, 40),
+            ]),
+            // 水平共线（外接矩形高度为 0）与垂直共线（外接矩形宽度为 0）均应被过滤。
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(0, 12),
+                WindowRegionPoint::new(50, 12),
+                WindowRegionPoint::new(100, 12),
+            ]),
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(8, -20),
+                WindowRegionPoint::new(8, 0),
+                WindowRegionPoint::new(8, 40),
+            ]),
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(5, 5),
+                WindowRegionPoint::new(5, 5),
+                WindowRegionPoint::new(5, 5),
+            ]),
+        ]);
+        assert!(build_x11_region_rectangles(Some(&degenerate)).is_empty());
+    }
+
+    #[test]
+    fn x11_region_rectangles_clamps_rect_coords_and_dimensions() {
+        let region = WindowRegion::from_rects([
+            WindowRegionRect::new(12, -24, 300, 180),
+            WindowRegionRect::new(i32::MIN, i32::MAX, u32::MAX, 100_000),
+            WindowRegionRect::new(i32::from(i16::MIN) - 1, i32::from(i16::MAX) + 1, 1, 1),
+        ]);
+
+        let rects = build_x11_region_rectangles(Some(&region));
+        let actual: Vec<(i16, i16, u16, u16)> = rects
+            .iter()
+            .map(|r| (r.x, r.y, r.width, r.height))
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                (12, -24, 300, 180),
+                (i16::MIN, i16::MAX, u16::MAX, u16::MAX),
+                (i16::MIN, i16::MAX, 1, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn x11_region_rectangles_computes_polygon_bounding_box_with_i64_span_and_mixed_shapes() {
+        let region = WindowRegion::from_shapes([
+            WindowRegionShape::Rect(WindowRegionRect::new(0, 0, 0, 10)),
+            WindowRegionShape::Rect(WindowRegionRect::new(20, 30, 80, 40)),
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(0, 0),
+                WindowRegionPoint::new(10, 10),
+            ]),
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(-30, 10),
+                WindowRegionPoint::new(50, -15),
+                WindowRegionPoint::new(10, 65),
+            ]),
+            // 跨越 i32::MIN 与 i32::MAX 的多边形必须通过 i64 差值避免溢出并夹逼至 u16::MAX。
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(i32::MIN, i32::MIN),
+                WindowRegionPoint::new(i32::MAX, i32::MIN),
+                WindowRegionPoint::new(0, i32::MAX),
+            ]),
+        ]);
+
+        let rects = build_x11_region_rectangles(Some(&region));
+        let actual: Vec<(i16, i16, u16, u16)> = rects
+            .iter()
+            .map(|r| (r.x, r.y, r.width, r.height))
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                (20, 30, 80, 40),
+                (-30, -15, 80, 80),
+                (i16::MIN, i16::MIN, u16::MAX, u16::MAX),
+            ]
+        );
+    }
 }

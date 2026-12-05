@@ -19,7 +19,7 @@ use crate::floating::{
     FloatingWindowCapabilities, FullscreenStateMachine, MonitorBounds, MonitorWorkArea,
 };
 use crate::resize::Extent;
-use crate::window::{PlatformError, ScreenRect};
+use crate::window::{PlatformError, ScreenRect, WindowRegion};
 
 /// 用于从后台线程唤醒 Win32 消息循环的自定义窗口消息。
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -430,6 +430,14 @@ impl Window {
         win32::set_click_through(self.hwnd, click_through);
     }
 
+    /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
+    pub fn set_window_region(&self, region: Option<&WindowRegion>) {
+        #[cfg(windows)]
+        win32::set_window_region(self.hwnd, region);
+        #[cfg(not(windows))]
+        let _ = region;
+    }
+
     /// 运行时设置窗口外框在屏幕坐标系中的物理矩形（不激活窗口）。
     pub fn set_outer_rect(&self, rect: ScreenRect) {
         #[cfg(windows)]
@@ -681,12 +689,15 @@ pub(crate) mod win32 {
         Win32FullscreenRestore, Win32FullscreenSnapshot, Win32FullscreenTransition,
         win32_click_through_ex_style,
     };
+    use crate::window::WindowRegionShape;
     use core::ffi::c_void;
 
     use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
     use ::windows::Win32::Graphics::Gdi::{
-        ClientToScreen, EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, HMONITOR,
-        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, VREFRESH,
+        ALTERNATE, ClientToScreen, CombineRgn, CreatePolygonRgn, CreateRectRgn, DeleteObject,
+        EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, HRGN,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR, ReleaseDC, SetWindowRgn,
+        VREFRESH,
     };
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use ::windows::Win32::UI::Input::Ime::{
@@ -974,6 +985,61 @@ pub(crate) mod win32 {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+        }
+    }
+
+    /// 设置 Win32 窗口的原生 GDI 裁剪区域（`SetWindowRgn`）。
+    pub(crate) fn set_window_region(hwnd: isize, region: Option<&WindowRegion>) {
+        let hwnd = hwnd_from_isize(hwnd);
+        let Some(region) = region else {
+            unsafe {
+                let _ = SetWindowRgn(hwnd, Some(HRGN::default()), true);
+            }
+            return;
+        };
+
+        let mut combined: Option<HRGN> = None;
+        for shape in &region.shapes {
+            let next = match shape {
+                WindowRegionShape::Rect(rect) => {
+                    let Some((left, top, right, bottom)) = win32_region_rect_bounds(*rect) else {
+                        continue;
+                    };
+                    unsafe { CreateRectRgn(left, top, right, bottom) }
+                }
+                WindowRegionShape::Polygon(points) => {
+                    if points.len() < 3 {
+                        continue;
+                    }
+                    let win_points: Vec<POINT> =
+                        points.iter().map(|pt| POINT { x: pt.x, y: pt.y }).collect();
+                    unsafe { CreatePolygonRgn(&win_points, ALTERNATE) }
+                }
+            };
+            if next.0.is_null() {
+                continue;
+            }
+            if let Some(current) = combined {
+                unsafe {
+                    let _ = CombineRgn(Some(current), Some(current), Some(next), RGN_OR);
+                    let _ = DeleteObject(HGDIOBJ(next.0));
+                }
+            } else {
+                combined = Some(next);
+            }
+        }
+
+        match combined {
+            Some(rgn) => unsafe {
+                // `SetWindowRgn` 成功时由系统接管 `HRGN` 所有权，不得再释放；
+                // 仅在返回 `0`（失败）时手动 `DeleteObject` 防止 GDI 句柄泄漏。
+                if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+                    let _ = DeleteObject(HGDIOBJ(rgn.0));
+                }
+            },
+            None => unsafe {
+                let _ = SetWindowRgn(hwnd, Some(HRGN::default()), true);
+            },
         }
     }
 
@@ -1469,6 +1535,26 @@ pub(crate) const fn resolve_client_extent(
     }
 }
 
+/// 将 [`crate::window::WindowRegionRect`] 规范化为 Win32 `CreateRectRgn` 所需的
+/// `(left, top, right, bottom)`；空矩形返回 `None`，右/下边界采用无符号饱和加法防止 `i32::MAX` 溢出。
+#[cfg(any(windows, test))]
+#[must_use]
+#[inline]
+pub(crate) const fn win32_region_rect_bounds(
+    rect: crate::window::WindowRegionRect,
+) -> Option<(i32, i32, i32, i32)> {
+    if rect.is_empty() {
+        None
+    } else {
+        Some((
+            rect.x,
+            rect.y,
+            rect.x.saturating_add_unsigned(rect.width),
+            rect.y.saturating_add_unsigned(rect.height),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1500,5 +1586,50 @@ mod tests {
     fn caret_rect_clamps_zero_height() {
         assert_eq!(caret_rect_from_area(10, 20, 0, 0), (10, 20, 1, 1));
         assert_eq!(caret_rect_from_area(10, 20, 2, 24), (10, 20, 2, 24));
+    }
+
+    #[test]
+    fn win32_region_rect_bounds_filters_empty_and_saturates_overflow() {
+        use crate::window::WindowRegionRect;
+
+        // 零宽、零高、双零均返回 None（跳过空 GDI 区域创建）。
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(10, 20, 0, 50)),
+            None
+        );
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(10, 20, 50, 0)),
+            None
+        );
+        assert_eq!(win32_region_rect_bounds(WindowRegionRect::default()), None);
+
+        // 常规正坐标与跨越原点的负坐标。
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(10, 20, 300, 150)),
+            Some((10, 20, 310, 170))
+        );
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(-50, -30, 120, 80)),
+            Some((-50, -30, 70, 50))
+        );
+
+        // 极值与 i32::MAX 饱和运算，严禁有符号整数回绕。
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(
+                i32::MIN,
+                i32::MIN,
+                u32::MAX,
+                u32::MAX
+            )),
+            Some((i32::MIN, i32::MIN, i32::MAX, i32::MAX))
+        );
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(i32::MAX - 10, 100, 100, u32::MAX)),
+            Some((i32::MAX - 10, 100, i32::MAX, i32::MAX))
+        );
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(i32::MAX, i32::MAX, 1, 1)),
+            Some((i32::MAX, i32::MAX, i32::MAX, i32::MAX))
+        );
     }
 }
