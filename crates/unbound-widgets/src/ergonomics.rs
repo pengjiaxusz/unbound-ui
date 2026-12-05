@@ -435,7 +435,7 @@ impl TextCtx<'_> {
     /// 使用平台可用符号字体在 `rect` 内精确居中塑形并光栅化单个符号字形。
     ///
     /// - 当 `glyph` 为空、`size`/`rect` 尺寸非正或符号字体不可用（含测试禁用）时返回 `None`，
-    ///   由调用方回退到 [`crate::shell::ShellIcon`] 解析矢量几何；
+    ///   由调用方回退到 [`unbound_icons::FluentIcon`] 解析统一矢量图标；
     /// - 以 `line_height == font_size` 结合 [`unbound_text::TextEngine::measure`] 居中，
     ///   避免正文 `AlignY::Middle` 的 `-1.0` 行盒偏移影响符号垂直居中。
     pub fn shape_symbol_glyph(
@@ -606,11 +606,10 @@ impl ButtonDesc {
         self
     }
 
-    /// 设置原生矢量图标（[`crate::shell::ShellIcon`]）。
+    /// 设置原生矢量图标（[`unbound_icons::FluentIcon`]）。
     #[must_use]
-    pub fn shell_icon(mut self, icon: crate::shell::ShellIcon) -> Self {
-        self.shell_icon = Some(icon);
-        self
+    pub fn shell_icon(self, icon: unbound_icons::FluentIcon) -> Self {
+        self.with_widget_icon(crate::shell::WidgetIcon::fluent(icon))
     }
 }
 
