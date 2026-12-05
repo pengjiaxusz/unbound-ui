@@ -402,7 +402,7 @@ impl TreeViewState {
     pub fn row_icon(&self, occurrence_key: u64) -> TreeRowIcon {
         self.row_icons
             .get(&occurrence_key)
-            .copied()
+            .cloned()
             .unwrap_or(TreeRowIcon::None)
     }
 
@@ -1608,6 +1608,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     } else {
         tokens.text
     };
+    let has_icon = icon != TreeRowIcon::None;
     emit_widget_icon_primitives(
         icon,
         icon_rect,
@@ -1639,7 +1640,6 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
 
     let mut shortcut_a11y = String::new();
     if let Some(spec) = options.shortcut.as_ref().filter(|s| !s.is_empty()) {
-        let has_icon = icon != TreeRowIcon::None;
         let has_trailing = options.trailing_icon.is_some();
         let avail_w =
             tree_row_shortcut_available_width(desc, row.row.depth, has_icon, has_trailing);

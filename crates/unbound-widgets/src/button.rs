@@ -569,13 +569,13 @@ impl ButtonDesc {
 
     /// 解析按钮实际生效的统一图标：优先返回 `widget_icon`，其次回退至 `shell_icon`。
     #[must_use]
-    pub const fn effective_widget_icon(&self) -> WidgetIcon {
-        match self.widget_icon {
+    pub fn effective_widget_icon(&self) -> WidgetIcon {
+        match &self.widget_icon {
             WidgetIcon::None => match self.shell_icon {
                 Some(shell_icon) => WidgetIcon::Vector(shell_icon),
                 None => WidgetIcon::None,
             },
-            other => other,
+            other => other.clone(),
         }
     }
 
@@ -887,7 +887,7 @@ pub fn emit_button_with_tokens(
         cursor += BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
     } else if leading_shell_icon {
         widget_icon_at(
-            effective_icon,
+            effective_icon.clone(),
             cursor,
             rect.center().y,
             BUTTON_SHELL_ICON_SIZE,

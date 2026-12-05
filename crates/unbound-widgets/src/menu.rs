@@ -1441,7 +1441,7 @@ pub fn emit_menu_with_rows(
         // 统一前置图标（`16×16`，位于胶囊左侧内缩 10px 处垂直居中）；
         // 若未设自定义图标且已勾选，则绘制 `ShellIcon::Check`。
         let effective_icon = if item.widget_icon != WidgetIcon::None {
-            item.widget_icon
+            item.widget_icon.clone()
         } else if item.checked == Some(true) {
             WidgetIcon::Vector(ShellIcon::Check)
         } else {

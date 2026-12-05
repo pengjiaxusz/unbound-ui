@@ -82,7 +82,7 @@ const BREADCRUMB_DROPDOWN_MIN_WIDTH: f32 = 220.0;
 const BREADCRUMB_DROPDOWN_MAX_WIDTH: f32 = 300.0;
 
 /// 面包屑路径分段描述。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PathSegment {
     /// 展示名称（如本地化名称或目录名）。
     pub label: String,
@@ -125,13 +125,13 @@ impl PathSegment {
 
     /// 解析该分段实际生效的图标：优先返回 `widget_icon`，其次回退至 `icon`。
     #[must_use]
-    pub const fn effective_icon(&self) -> WidgetIcon {
-        match self.widget_icon {
+    pub fn effective_icon(&self) -> WidgetIcon {
+        match &self.widget_icon {
             WidgetIcon::None => match self.icon {
                 Some(shell_icon) => WidgetIcon::Vector(shell_icon),
                 None => WidgetIcon::None,
             },
-            other => other,
+            other => other.clone(),
         }
     }
 

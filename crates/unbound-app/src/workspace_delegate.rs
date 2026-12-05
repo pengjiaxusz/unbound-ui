@@ -17,7 +17,7 @@ use unbound_workspace::{
 use crate::ViewBuilder;
 
 /// 单个工作区标签的展示元数据（由 [`WorkspaceDelegate::tab_meta`] 提供）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceTabMeta {
     /// 标签显示标题。
     pub title: String,
@@ -59,7 +59,7 @@ impl WorkspaceTabMeta {
 
     /// 设置标签统一图标槽。
     #[must_use]
-    pub const fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
+    pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
         self.widget_icon = icon;
         self
     }

@@ -7923,6 +7923,7 @@ fn emit_showcase_search_overlay(
         overlays: Default::default(),
         transforms: Vec::new(),
         pass_layer: Default::default(),
+        icons: overlay.icons,
     };
     if overlay.clip_to_bounds {
         canvas.begin_clip(final_bounds);

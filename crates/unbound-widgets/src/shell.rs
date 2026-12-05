@@ -9,7 +9,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_icons::{DuotonePreset, FluentIcon};
+use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -20,6 +20,7 @@ use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::primitive::{curve_stroke, focus_ring, glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
+use crate::icon_renderer::IconDrawCommand;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 外壳与导航栏共用的几何矢量图标词汇表。
@@ -313,8 +314,8 @@ impl ShellIcon {
     }
 }
 
-/// 跨控件统一图标变体（支持内置单色矢量、Win11 风格双色语义预设与外部 RGBA8 纹理三通道）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// 跨控件统一图标变体（支持内置单色矢量、Win11 风格双色语义预设、外部 RGBA8 纹理与任意 [`IconSource`]）。
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum WidgetIcon {
     /// 不渲染图标。
     #[default]
@@ -325,6 +326,70 @@ pub enum WidgetIcon {
     Duotone(DuotonePreset),
     /// 外部 RGBA8 纹理句柄 ID 或已解析的 GPU Bindless 槽位号。
     ExternalTexture(u64),
+    /// 任意统一图标源（覆盖全部 8 大图标形态，ADR-0078）。
+    Source(IconSource),
+}
+
+impl WidgetIcon {
+    /// 以内置 [`FluentIcon`] 构造统一图标。
+    #[must_use]
+    pub const fn fluent(icon: FluentIcon) -> Self {
+        Self::Source(IconSource::fluent(icon))
+    }
+
+    /// 以内置双色语义预设构造 [`IconSource`] 形式的统一图标。
+    #[must_use]
+    pub fn duotone_source(preset: DuotonePreset) -> Self {
+        Self::Source(IconSource::duotone(preset))
+    }
+
+    /// 以外部 Bindless 纹理句柄或槽位号构造统一图标。
+    #[must_use]
+    pub const fn external_texture(slot: u64) -> Self {
+        Self::ExternalTexture(slot)
+    }
+
+    /// 以任意 [`IconSource`] 构造统一图标。
+    #[must_use]
+    pub const fn source(source: IconSource) -> Self {
+        Self::Source(source)
+    }
+}
+
+/// 将 [`WidgetIcon`] 转换为延迟图标绘制指令并追加至 `icons`（ADR-0078）。
+///
+/// 供控件在迁移至共享 `IconAtlas` 物理像素光栅化管线时统一调用：
+/// - [`WidgetIcon::None`]：不追加指令；
+/// - [`WidgetIcon::Vector`]：经 [`ShellIcon::to_fluent`] 映射至统一 [`IconSource::Fluent`]；
+/// - [`WidgetIcon::Duotone`]：映射至 [`IconSource::duotone`] 并附带 `Token::ACCENT` 强调色；
+/// - [`WidgetIcon::ExternalTexture`]：映射至 [`IconSource::external_texture`]；
+/// - [`WidgetIcon::Source`]：直接透传任意 [`IconSource`]。
+pub fn push_widget_icon_command(
+    icon: &WidgetIcon,
+    container_rect: Rect,
+    optical_size: f32,
+    color: Token,
+    disabled: bool,
+    z: u16,
+    icons: &mut Vec<IconDrawCommand>,
+) {
+    let source = match icon {
+        WidgetIcon::None => return,
+        WidgetIcon::Vector(shell_icon) => IconSource::fluent(shell_icon.to_fluent()),
+        WidgetIcon::Duotone(preset) => IconSource::duotone(*preset),
+        WidgetIcon::ExternalTexture(slot) => IconSource::external_texture(*slot),
+        WidgetIcon::Source(src) => src.clone(),
+    };
+    let options = IconRenderOptions::new(color)
+        .with_accent(Token::ACCENT)
+        .with_disabled(disabled)
+        .with_z(z);
+    icons.push(IconDrawCommand::centered(
+        source,
+        container_rect,
+        optical_size,
+        options,
+    ));
 }
 
 /// 统一发射 [`WidgetIcon`] 图元：
@@ -389,6 +454,8 @@ pub fn emit_widget_icon_primitives(
                 _reserved: [0; 3],
             });
         }
+        // `WidgetIcon::Source` 需经共享 `IconAtlas` 物理像素光栅化，请使用 `push_widget_icon_command`。
+        WidgetIcon::Source(_) => {}
     }
 }
 

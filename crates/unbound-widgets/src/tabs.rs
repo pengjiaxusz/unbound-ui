@@ -212,7 +212,7 @@ pub struct TabDragSession {
 }
 
 /// 单个标签页。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TabItem {
     /// 稳定标识，同时用作该标签页的节点 ID。
     pub id: u64,
@@ -268,13 +268,13 @@ impl TabItem {
 
     /// 解析标签页实际生效的前置图标：优先返回 `widget_icon`，其次回退至 `icon`。
     #[must_use]
-    pub const fn effective_icon(&self) -> WidgetIcon {
-        match self.widget_icon {
+    pub fn effective_icon(&self) -> WidgetIcon {
+        match &self.widget_icon {
             WidgetIcon::None => match self.icon {
                 Some(shell_icon) => WidgetIcon::Vector(shell_icon),
                 None => WidgetIcon::None,
             },
-            other => other,
+            other => other.clone(),
         }
     }
 

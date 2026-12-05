@@ -138,10 +138,18 @@ fn merge_output(dst: &mut WidgetOutput, mut src: WidgetOutput) {
             }
         }
     }
+    if clip_base != 0 {
+        for cmd in &mut src.icons {
+            if cmd.clip_idx != unbound_gpu::data::CLIP_NONE {
+                cmd.clip_idx = cmd.clip_idx.saturating_add(clip_base);
+            }
+        }
+    }
     dst.primitives.extend(src.primitives);
     dst.payloads.extend(src.payloads);
     dst.clips.extend(src.clips);
     dst.overlays.extend(src.overlays);
+    dst.icons.extend(src.icons);
     if dst.hit.is_none() {
         dst.hit = src.hit;
     } else if let Some(hit) = src.hit {
