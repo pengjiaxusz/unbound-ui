@@ -709,7 +709,7 @@ pub fn emit_column_header_bar_chrome(
     let layout = compute_column_header_layout(desc);
     let z = desc.z;
     let mut primitives = Vec::with_capacity(desc.columns.len() * 6 + 2);
-    let mut payloads = Vec::new();
+    let payloads = Vec::new();
     let mut icons = Vec::new();
 
     let active_resize_col = state.resizing_column();

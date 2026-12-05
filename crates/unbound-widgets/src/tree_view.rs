@@ -2567,7 +2567,7 @@ mod tests {
         let normal = emit_tree_row_with_icon(
             &desc,
             &row,
-            icon,
+            icon.clone(),
             false,
             ControlState::default(),
             &[],

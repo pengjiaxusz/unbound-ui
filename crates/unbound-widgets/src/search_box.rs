@@ -1700,16 +1700,17 @@ pub fn emit_search_box(
         } else {
             Token::TEXT_PRIMARY
         };
-        let mut primitives = Vec::with_capacity(2);
-        primitives.push(surface(desc.rect, SEARCH_BOX_RADIUS, fill, desc.z));
-        primitives.push(focus_ring(
+        let primitives = vec![
+            surface(desc.rect, SEARCH_BOX_RADIUS, fill, desc.z),
+            focus_ring(
             desc.rect.inflate(1.0),
             SEARCH_BOX_RADIUS + 1.0,
             Token::FOCUS_RING,
             2.0,
             desc.z.saturating_add(2),
             control.focused,
-        ));
+        ),
+        ];
         let icons = vec![IconDrawCommand::centered(
             IconSource::fluent(FluentIcon::Search),
             desc.rect,
