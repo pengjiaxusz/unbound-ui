@@ -3736,7 +3736,11 @@ mod tests {
 
         child.hit = Some(HitRegion::ui(child_key, 2, child_rect));
         child.sub_hits.push(HitRegion::ui(sub_hit_key, 3, sub_rect));
-        child.a11y = Some(A11yNode::new(accesskit::Role::TextInput, "Search", child_rect));
+        child.a11y = Some(A11yNode::new(
+            accesskit::Role::TextInput,
+            "Search",
+            child_rect,
+        ));
         child.sub_a11y.push((
             sub_a11y_key,
             A11yNode::new(accesskit::Role::Button, "Clear", sub_rect),

@@ -821,7 +821,11 @@ impl FixedRowVirtualWindow {
         let row_height = row_height.max(1.0);
         let total_content_height = (item_count.max(1) as f32) * row_height;
         let max_scroll = (total_content_height - viewport.height()).max(0.0);
-        let scroll_y = scroll_y.clamp(0.0, max_scroll);
+        let scroll_y = if scroll_y.is_finite() {
+            scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
         let first_visible = (scroll_y / row_height).floor().max(0.0) as usize;
         let visible_slots =
             ((viewport.height() / row_height).ceil().max(0.0) as usize).saturating_add(1);
@@ -1961,14 +1965,12 @@ mod tests {
         );
 
         let mut overlay = crate::OverlaySurface::popover(0x5556, list_vp);
-        overlay
-            .primitives
-            .push(unbound_gpu::GpuPrimitiveInstance::default());
+        let mut unclipped = unbound_gpu::GpuPrimitiveInstance::default();
+        unclipped.clip_idx = unbound_gpu::CLIP_NONE;
+        overlay.primitives.push(unclipped);
         let clip_idx = mid_win.push_viewport_clip(&mut overlay);
         let prim_start = overlay.primitives.len();
-        overlay
-            .primitives
-            .push(unbound_gpu::GpuPrimitiveInstance::default());
+        overlay.primitives.push(unclipped);
         mid_win.apply_viewport_clip(&mut overlay, prim_start, clip_idx);
 
         assert_eq!(overlay.primitives[0].clip_idx, unbound_gpu::CLIP_NONE);

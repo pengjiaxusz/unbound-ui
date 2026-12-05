@@ -354,6 +354,10 @@ impl SplashController {
                     let rem = self.config.max_timeout.saturating_sub(elapsed);
                     soonest = Some(soonest.map_or(rem, |cur| cur.min(rem)));
                 }
+                if self.config.show_progress_ring {
+                    let frame_step = Duration::from_millis(16);
+                    soonest = Some(soonest.map_or(frame_step, |cur| cur.min(frame_step)));
+                }
                 soonest
             }
         }
@@ -370,6 +374,14 @@ impl SplashController {
             icon_size: self.config.icon_size,
             timed_out: self.timed_out,
         }
+    }
+
+    /// 构造带最小图标边长保护（`>= 32.0`）的当前帧快照（兼容门面调用入口）。
+    #[must_use]
+    pub fn frame(&self, now: Instant, icon_slot: Option<u32>) -> SplashFrame {
+        let mut snap = self.frame_snapshot(now, icon_slot);
+        snap.icon_size = snap.icon_size.max(32.0);
+        snap
     }
 }
 

@@ -1231,17 +1231,35 @@ impl StandardModal {
                 let inset = DIALOG_VIEWPORT_INSET * 0.5;
                 let min_x = inset.min((vp_w - w).max(0.0));
                 let max_x = (vp_w - inset - w).max(min_x);
-                let x = anchor.origin.x.clamp(min_x, max_x);
+                let anchor_x = if anchor.origin.x.is_finite() {
+                    anchor.origin.x
+                } else {
+                    min_x
+                };
+                let x = anchor_x.clamp(min_x, max_x);
 
                 let min_y = inset.min((vp_h - h).max(0.0));
                 let max_y = (vp_h - inset - h).max(min_y);
-                let below_y = anchor.max().y + MODAL_ANCHOR_GAP;
+                let anchor_top = if anchor.origin.y.is_finite() {
+                    anchor.origin.y
+                } else {
+                    min_y
+                };
+                let anchor_bottom = {
+                    let b = anchor.max().y;
+                    if b.is_finite() { b } else { anchor_top }
+                };
+                let below_y = anchor_bottom + MODAL_ANCHOR_GAP;
                 let raw_y = if below_y + h <= vp_h - inset {
                     below_y
                 } else {
-                    anchor.origin.y - MODAL_ANCHOR_GAP - h
+                    anchor_top - MODAL_ANCHOR_GAP - h
                 };
-                let y = raw_y.clamp(min_y, max_y);
+                let y = if raw_y.is_finite() {
+                    raw_y.clamp(min_y, max_y)
+                } else {
+                    min_y
+                };
                 Rect::new(x, y, w, h)
             }
         }
@@ -1304,9 +1322,9 @@ impl<'a> ViewBuilder<'a> {
 
         let was_open = self.overlays.stack().contains(effective_key);
         let entry = OverlayEntry::modal(effective_key, spec.card_rect, spec.scoped_focus.clone());
-        let _ =
-            self.overlays
-                .open_declared_with_escape(entry, spec.escape_dismissible, self.focus);
+        let _ = self
+            .overlays
+            .open_declared_with_escape(entry, spec.escape_dismissible, self.focus);
 
         if let Some(init_key) = spec.initial_focus_key {
             let current_in_scope = self

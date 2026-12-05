@@ -27,9 +27,7 @@ use unbound_text::{TextSpan, TextStyle};
 use unbound_theme::Token;
 use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 
-use crate::overlay::{
-    AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement,
-};
+use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
 use crate::primitive::{glyphs, instance, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
 use crate::search_box::{

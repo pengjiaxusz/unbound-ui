@@ -892,7 +892,12 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
                 .portal_root()
                 .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()));
             ui.container(CONTENT_OVERLAY_KEY, overlay_desc, |ov| {
-                ov.text_primary(CONTENT_OVERLAY_TEXT_KEY, "High Z Content Overlay", 14.0, 600);
+                ov.text_primary(
+                    CONTENT_OVERLAY_TEXT_KEY,
+                    "High Z Content Overlay",
+                    14.0,
+                    600,
+                );
             });
 
             // 2. 标准通用模态框（必须完整落入 ZBand::Modal >= 50_000，严格高于内容覆盖层）。

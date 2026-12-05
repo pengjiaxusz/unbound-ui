@@ -20,9 +20,7 @@ use crate::color_swatch::{ColorSwatchDesc, emit_color_swatch};
 use crate::inline_editable_text::{
     EditTrigger, InlineEditableTextDesc, InlineEditableTextState, emit_inline_editable_text,
 };
-use crate::overlay::{
-    AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement,
-};
+use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
 use crate::primitive::{glyphs, outlined, surface};
 use crate::shell::{ShellIcon, emit_shell_icon_primitives};
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
