@@ -1002,12 +1002,10 @@ pub(crate) mod win32 {
         for shape in &region.shapes {
             let next = match shape {
                 WindowRegionShape::Rect(rect) => {
-                    if rect.is_empty() {
+                    let Some((left, top, right, bottom)) = win32_region_rect_bounds(*rect) else {
                         continue;
-                    }
-                    let right = rect.x.saturating_add_unsigned(rect.width);
-                    let bottom = rect.y.saturating_add_unsigned(rect.height);
-                    unsafe { CreateRectRgn(rect.x, rect.y, right, bottom) }
+                    };
+                    unsafe { CreateRectRgn(left, top, right, bottom) }
                 }
                 WindowRegionShape::Polygon(points) => {
                     if points.len() < 3 {
@@ -1539,6 +1537,26 @@ pub(crate) const fn resolve_client_extent(
     }
 }
 
+/// 将 [`crate::window::WindowRegionRect`] 规范化为 Win32 `CreateRectRgn` 所需的
+/// `(left, top, right, bottom)`；空矩形返回 `None`，右/下边界采用无符号饱和加法防止 `i32::MAX` 溢出。
+#[cfg(any(windows, test))]
+#[must_use]
+#[inline]
+pub(crate) const fn win32_region_rect_bounds(
+    rect: crate::window::WindowRegionRect,
+) -> Option<(i32, i32, i32, i32)> {
+    if rect.is_empty() {
+        None
+    } else {
+        Some((
+            rect.x,
+            rect.y,
+            rect.x.saturating_add_unsigned(rect.width),
+            rect.y.saturating_add_unsigned(rect.height),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1570,5 +1588,39 @@ mod tests {
     fn caret_rect_clamps_zero_height() {
         assert_eq!(caret_rect_from_area(10, 20, 0, 0), (10, 20, 1, 1));
         assert_eq!(caret_rect_from_area(10, 20, 2, 24), (10, 20, 2, 24));
+    }
+
+    #[test]
+    fn win32_region_rect_bounds_filters_empty_and_saturates_overflow() {
+        use crate::window::WindowRegionRect;
+
+        // 零宽、零高、双零均返回 None（跳过空 GDI 区域创建）。
+        assert_eq!(win32_region_rect_bounds(WindowRegionRect::new(10, 20, 0, 50)), None);
+        assert_eq!(win32_region_rect_bounds(WindowRegionRect::new(10, 20, 50, 0)), None);
+        assert_eq!(win32_region_rect_bounds(WindowRegionRect::default()), None);
+
+        // 常规正坐标与跨越原点的负坐标。
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(10, 20, 300, 150)),
+            Some((10, 20, 310, 170))
+        );
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(-50, -30, 120, 80)),
+            Some((-50, -30, 70, 50))
+        );
+
+        // 极值与 i32::MAX 饱和运算，严禁有符号整数回绕。
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX)),
+            Some((i32::MIN, i32::MIN, i32::MAX, i32::MAX))
+        );
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(i32::MAX - 10, 100, 100, u32::MAX)),
+            Some((i32::MAX - 10, 100, i32::MAX, i32::MAX))
+        );
+        assert_eq!(
+            win32_region_rect_bounds(WindowRegionRect::new(i32::MAX, i32::MAX, 1, 1)),
+            Some((i32::MAX, i32::MAX, i32::MAX, i32::MAX))
+        );
     }
 }

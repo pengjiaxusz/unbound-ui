@@ -1800,4 +1800,137 @@ mod tests {
         );
         assert!(!ghost_purpose.borderless_shadow);
     }
+
+    #[test]
+    fn window_region_rect_defaults_constructors_and_empty_boundaries() {
+        let default_rect = WindowRegionRect::default();
+        assert_eq!(default_rect, WindowRegionRect::new(0, 0, 0, 0));
+        assert!(default_rect.is_empty());
+
+        // 零宽、零高与双零均视为退化空矩形。
+        assert!(WindowRegionRect::new(10, 20, 0, 100).is_empty());
+        assert!(WindowRegionRect::new(10, 20, 100, 0).is_empty());
+        assert!(WindowRegionRect::new(-50, -30, 0, 0).is_empty());
+
+        // 最小有效矩形与负坐标/极值边界矩形均非空。
+        let unit = WindowRegionRect::new(0, 0, 1, 1);
+        assert!(!unit.is_empty());
+        assert_eq!(unit.x, 0);
+        assert_eq!(unit.y, 0);
+        assert_eq!(unit.width, 1);
+        assert_eq!(unit.height, 1);
+
+        let negative_origin = WindowRegionRect::new(-120, -48, 320, 180);
+        assert!(!negative_origin.is_empty());
+        let copied = negative_origin;
+        assert_eq!(copied, negative_origin);
+
+        let extreme = WindowRegionRect::new(i32::MIN, i32::MAX, u32::MAX, 1);
+        assert!(!extreme.is_empty());
+        assert_eq!(extreme.x, i32::MIN);
+        assert_eq!(extreme.y, i32::MAX);
+        assert_eq!(extreme.width, u32::MAX);
+        assert_eq!(extreme.height, 1);
+    }
+
+    #[test]
+    fn window_region_point_and_shape_degenerate_vs_valid_partitions() {
+        assert_eq!(WindowRegionPoint::default(), WindowRegionPoint::new(0, 0));
+        let extreme_pt = WindowRegionPoint::new(i32::MIN, i32::MAX);
+        assert_eq!(extreme_pt.x, i32::MIN);
+        assert_eq!(extreme_pt.y, i32::MAX);
+
+        // 矩形图形等价类：退化空矩形 vs 有效矩形。
+        assert!(WindowRegionShape::Rect(WindowRegionRect::new(0, 0, 0, 10)).is_empty());
+        assert!(WindowRegionShape::Rect(WindowRegionRect::new(0, 0, 10, 0)).is_empty());
+        assert!(!WindowRegionShape::Rect(WindowRegionRect::new(-8, 4, 24, 16)).is_empty());
+
+        // 多边形顶点数边界：0、1、2 个顶点退化；3 个及以上有效。
+        assert!(WindowRegionShape::Polygon(Vec::new()).is_empty());
+        assert!(WindowRegionShape::Polygon(vec![WindowRegionPoint::new(0, 0)]).is_empty());
+        assert!(
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(0, 0),
+                WindowRegionPoint::new(100, 0),
+            ])
+            .is_empty()
+        );
+
+        let triangle = WindowRegionShape::Polygon(vec![
+            WindowRegionPoint::new(0, 0),
+            WindowRegionPoint::new(80, 0),
+            WindowRegionPoint::new(40, 60),
+        ]);
+        assert!(!triangle.is_empty());
+
+        let pentagon = WindowRegionShape::Polygon(vec![
+            WindowRegionPoint::new(-20, 0),
+            WindowRegionPoint::new(40, -10),
+            WindowRegionPoint::new(90, 30),
+            WindowRegionPoint::new(60, 100),
+            WindowRegionPoint::new(-10, 80),
+        ]);
+        assert!(!pentagon.is_empty());
+    }
+
+    #[test]
+    fn window_region_builders_and_empty_aggregation_rules() {
+        let default_region = WindowRegion::default();
+        assert!(default_region.shapes.is_empty());
+        assert!(default_region.is_empty());
+
+        let empty_from_rects = WindowRegion::from_rects([]);
+        assert!(empty_from_rects.is_empty());
+
+        // 全部为退化矩形时保留输入列表但整体判定为空。
+        let all_degenerate_rects = WindowRegion::from_rects([
+            WindowRegionRect::new(0, 0, 0, 0),
+            WindowRegionRect::new(10, 20, 0, 50),
+            WindowRegionRect::new(10, 20, 50, 0),
+        ]);
+        assert_eq!(all_degenerate_rects.shapes.len(), 3);
+        assert!(all_degenerate_rects.is_empty());
+
+        // 混合退化与有效矩形时整体非空，并保持顺序。
+        let mixed_rects = WindowRegion::from_rects([
+            WindowRegionRect::new(0, 0, 0, 20),
+            WindowRegionRect::new(16, 24, 200, 120),
+            WindowRegionRect::new(40, 60, 100, 0),
+        ]);
+        assert!(!mixed_rects.is_empty());
+        assert_eq!(
+            mixed_rects.shapes,
+            vec![
+                WindowRegionShape::Rect(WindowRegionRect::new(0, 0, 0, 20)),
+                WindowRegionShape::Rect(WindowRegionRect::new(16, 24, 200, 120)),
+                WindowRegionShape::Rect(WindowRegionRect::new(40, 60, 100, 0)),
+            ]
+        );
+
+        // 全退化混合图形列表（空矩形 + 0/1/2 顶点多边形）整体为空。
+        let all_degenerate_shapes = WindowRegion::from_shapes([
+            WindowRegionShape::Rect(WindowRegionRect::new(5, 5, 0, 10)),
+            WindowRegionShape::Polygon(Vec::new()),
+            WindowRegionShape::Polygon(vec![WindowRegionPoint::new(1, 2)]),
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(0, 0),
+                WindowRegionPoint::new(10, 10),
+            ]),
+        ]);
+        assert_eq!(all_degenerate_shapes.shapes.len(), 4);
+        assert!(all_degenerate_shapes.is_empty());
+
+        // 混合退化图形与有效多边形时整体非空。
+        let mixed_shapes = WindowRegion::from_shapes(vec![
+            WindowRegionShape::Rect(WindowRegionRect::new(0, 0, 0, 0)),
+            WindowRegionShape::Polygon(vec![WindowRegionPoint::new(1, 1)]),
+            WindowRegionShape::Polygon(vec![
+                WindowRegionPoint::new(0, 0),
+                WindowRegionPoint::new(100, 0),
+                WindowRegionPoint::new(50, 80),
+            ]),
+        ]);
+        assert!(!mixed_shapes.is_empty());
+        assert_eq!(mixed_shapes.shapes.len(), 3);
+    }
 }
