@@ -1575,6 +1575,9 @@ pub enum DemoKind {
     Vector {
         shapes: bool,
     },
+    Icons {
+        section: usize,
+    },
     Buttons {
         icons: bool,
     },

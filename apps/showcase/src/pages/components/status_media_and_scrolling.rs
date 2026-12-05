@@ -4,11 +4,11 @@
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
-use unbound_widgets::primitive::{curve_stroke, glyphs as push_glyphs, outlined, surface};
+use unbound_widgets::primitive::{glyphs as push_glyphs, outlined, surface};
 use unbound_widgets::{
     AlertDesc, AnimatedIconDesc, AnimatedVisualPlayerDesc, AnnotatedScrollBarDesc, AvatarDesc,
     AvatarGroupDesc, BadgeDesc, BadgeVariant, BannerDesc, BitmapIconDesc, CameraPreviewDesc,
-    CaptureElementDesc, IconDesc, ImageCropperDesc, ImageDesc, ImageExDesc, ImageIconDesc,
+    CaptureElementDesc, ImageCropperDesc, ImageDesc, ImageExDesc, ImageIconDesc,
     LoadingOverlayDesc, LottieVisualSourceDesc, MapControlDesc, MarqueeTextDesc,
     MediaPlayerElementDesc, MediaTransportControlsDesc, MediaTransportControlsState,
     MediaTransportLayout, ObjectFit, ParallaxViewDesc, PathIconDesc, Presence, ProgressDesc,
@@ -18,7 +18,7 @@ use unbound_widgets::{
     TaskActivityItem, TaskHudDesc, TaskStatus, TileControlDesc, WebView2Desc, WidgetCatalogId,
     WidgetOutput, emit_alert, emit_animated_icon, emit_animated_visual_player_with_shaper,
     emit_annotated_scroll_bar, emit_avatar, emit_avatar_group, emit_badge, emit_banner,
-    emit_bitmap_icon, emit_camera_preview_with_shaper, emit_capture_element_with_shaper, emit_icon,
+    emit_bitmap_icon, emit_camera_preview_with_shaper, emit_capture_element_with_shaper,
     emit_image, emit_image_cropper, emit_image_ex_with_shaper, emit_image_icon,
     emit_loading_overlay, emit_lottie_visual_source_with_shaper, emit_map_control_with_shaper,
     emit_marquee_text_with_shaper, emit_media_player_element_with_shaper,
@@ -643,7 +643,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 } else {
                     Token::TEXT_SECONDARY
                 },
-                desc.z + 2,
+                (desc.z as u16) + 2,
                 &mut out.primitives,
                 &mut out.payloads,
             );

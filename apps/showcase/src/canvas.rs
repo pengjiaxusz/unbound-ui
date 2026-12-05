@@ -979,8 +979,6 @@ impl<'a> Canvas<'a> {
         ink
     }
 
-    /// 在场景空间中绘制已在别处完成布局的字形。
-
     /// 使用统一图标渲染管线（ADR-0078）在 `rect` 内绘制任意 [`unbound_icons::IconSource`]。
     pub fn icon(
         &mut self,
@@ -992,7 +990,7 @@ impl<'a> Canvas<'a> {
         options.z = 0;
         let scale = self.labels.raster_scale();
         let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
-            unbound_platform::extract_system_icon_rgba(kind, phys)
+            unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
         };
         unbound_widgets::emit_icon_source(
             source,

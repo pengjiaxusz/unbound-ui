@@ -195,7 +195,7 @@ fn pick_accent_token(idx: usize) -> Token {
     match idx {
         1 => Token::SUCCESS,
         2 => Token::WARNING,
-        3 => Token::DANGER,
+        3 => Token::ERROR,
         _ => Token::ACCENT,
     }
 }
@@ -317,7 +317,7 @@ fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
         ],
     };
 
-    let area = ctx.area;
+    let area = ctx.rect;
     let cols = 6usize;
     let gap = 10.0;
     let cell_w = ((area.width() - gap * (cols as f32 - 1.0)) / cols as f32).max(80.0);
@@ -333,7 +333,14 @@ fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
         let x = area.origin.x + col as f32 * (cell_w + gap);
         let y = area.origin.y + row as f32 * (cell_h + gap);
         let card = Rect::new(x, y, cell_w, cell_h);
-        ctx.canvas.rect(card, 8.0, ctx.canvas.palette.surface);
+        ctx.canvas.rect(
+            card,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
         ctx.canvas.stroke(card, 8.0, ctx.canvas.palette.border, 1.0);
 
         let icon_box = Rect::new(x, y + 12.0, cell_w, 44.0);
@@ -343,7 +350,7 @@ fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
             ic.name(),
             Rect::new(x + 4.0, y + 60.0, cell_w - 8.0, 22.0),
             11.0,
-            ctx.canvas.palette.muted,
+            ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
         );
@@ -363,7 +370,7 @@ fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
         &footer,
         Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
         11.5,
-        ctx.canvas.palette.muted,
+        ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
     );
@@ -374,7 +381,7 @@ fn draw_section_svg(ctx: &mut DemoCtx<'_, '_>) {
     let size = ctx.knob(1).clamp(16.0, 48.0);
     let disabled = ctx.knob(2) > 0.5;
 
-    let area = ctx.area;
+    let area = ctx.rect;
     let gap = 14.0;
     let card_w = ((area.width() - gap * 2.0) / 3.0).max(120.0);
     let card_h = 185.0;
@@ -410,7 +417,14 @@ fn draw_section_svg(ctx: &mut DemoCtx<'_, '_>) {
         let x = area.origin.x + i as f32 * (card_w + gap);
         let y = area.origin.y + 8.0;
         let card = Rect::new(x, y, card_w, card_h);
-        ctx.canvas.rect(card, 10.0, ctx.canvas.palette.surface);
+        ctx.canvas.rect(
+            card,
+            10.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
         ctx.canvas
             .stroke(card, 10.0, ctx.canvas.palette.border, 1.0);
         ctx.canvas
@@ -427,7 +441,7 @@ fn draw_section_svg(ctx: &mut DemoCtx<'_, '_>) {
             subtitle,
             Rect::new(x + 12.0, y + 142.0, card_w - 24.0, 24.0),
             11.0,
-            ctx.canvas.palette.muted,
+            ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
         );
@@ -466,7 +480,7 @@ fn draw_section_path(ctx: &mut DemoCtx<'_, '_>) {
         ("Hexagon Node", "M12 2l8.5 5v10L12 22l-8.5-5V7L12 2z"),
     ];
 
-    let area = ctx.area;
+    let area = ctx.rect;
     let gap = 12.0;
     let card_w = ((area.width() - gap * 3.0) / 4.0).max(110.0);
     let card_h = 165.0;
@@ -479,7 +493,14 @@ fn draw_section_path(ctx: &mut DemoCtx<'_, '_>) {
         let x = area.origin.x + i as f32 * (card_w + gap);
         let y = area.origin.y + 10.0;
         let card = Rect::new(x, y, card_w, card_h);
-        ctx.canvas.rect(card, 10.0, ctx.canvas.palette.surface);
+        ctx.canvas.rect(
+            card,
+            10.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
         ctx.canvas
             .stroke(card, 10.0, ctx.canvas.palette.border, 1.0);
         let src = IconSource::Path(PathIconSource::new(d, vb).with_paint(paint));
@@ -511,7 +532,7 @@ fn draw_section_font_symbol(ctx: &mut DemoCtx<'_, '_>) {
         ("AllApps", Symbol::AllApps),
     ];
 
-    let area = ctx.area;
+    let area = ctx.rect;
     let gap = 10.0;
     let card_w = ((area.width() - gap * 5.0) / 6.0).max(86.0);
     let card_h = 132.0;
@@ -523,7 +544,14 @@ fn draw_section_font_symbol(ctx: &mut DemoCtx<'_, '_>) {
         let x = area.origin.x + i as f32 * (card_w + gap);
         let y = area.origin.y + 10.0;
         let card = Rect::new(x, y, card_w, card_h);
-        ctx.canvas.rect(card, 8.0, ctx.canvas.palette.surface);
+        ctx.canvas.rect(
+            card,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
         ctx.canvas.stroke(card, 8.0, ctx.canvas.palette.border, 1.0);
 
         let src = if force_fallback {
@@ -545,7 +573,7 @@ fn draw_section_font_symbol(ctx: &mut DemoCtx<'_, '_>) {
             sym.codepoint_label(),
             Rect::new(x + 4.0, y + 98.0, card_w - 8.0, 18.0),
             10.5,
-            ctx.canvas.palette.muted,
+            ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
         );
@@ -575,7 +603,7 @@ fn draw_section_font_symbol(ctx: &mut DemoCtx<'_, '_>) {
             24.0,
         ),
         11.5,
-        ctx.canvas.palette.muted,
+        ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
     );
@@ -609,7 +637,7 @@ fn draw_section_bitmap_image(ctx: &mut DemoCtx<'_, '_>) {
         fit: IconObjectFit::Contain,
     });
 
-    let area = ctx.area;
+    let area = ctx.rect;
     let gap = 16.0;
     let card_w = ((area.width() - gap) * 0.5).max(160.0);
     let card_h = 178.0;
@@ -638,7 +666,14 @@ fn draw_section_bitmap_image(ctx: &mut DemoCtx<'_, '_>) {
         let x = area.origin.x + i as f32 * (card_w + gap);
         let y = area.origin.y + 10.0;
         let card = Rect::new(x, y, card_w, card_h);
-        ctx.canvas.rect(card, 10.0, ctx.canvas.palette.surface);
+        ctx.canvas.rect(
+            card,
+            10.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
         ctx.canvas
             .stroke(card, 10.0, ctx.canvas.palette.border, 1.0);
         ctx.canvas
@@ -655,7 +690,7 @@ fn draw_section_bitmap_image(ctx: &mut DemoCtx<'_, '_>) {
             sub,
             Rect::new(x + 12.0, y + 132.0, card_w - 24.0, 24.0),
             11.0,
-            ctx.canvas.palette.muted,
+            ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
         );
@@ -668,10 +703,17 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
     let size = [16.0_f32, 20.0, 24.0][size_idx.min(2)];
     let disabled = ctx.knob(2) > 0.5;
 
-    let area = ctx.area;
+    let area = ctx.rect;
     let left_w = (area.width() * 0.46).clamp(220.0, 320.0);
     let menu_card = Rect::new(area.origin.x, area.origin.y + 6.0, left_w, 250.0);
-    ctx.canvas.rect(menu_card, 10.0, ctx.canvas.palette.surface);
+    ctx.canvas.rect(
+        menu_card,
+        10.0,
+        ctx.canvas.palette.surface,
+        ctx.canvas.palette.border,
+        1.0,
+        0.0,
+    );
     ctx.canvas
         .stroke(menu_card, 10.0, ctx.canvas.palette.border, 1.0);
 
@@ -684,7 +726,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
             22.0,
         ),
         11.5,
-        ctx.canvas.palette.muted,
+        ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
     );
@@ -740,7 +782,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
             ),
             12.5,
             if disabled {
-                ctx.canvas.palette.muted
+                ctx.canvas.palette.text_muted
             } else {
                 ctx.canvas.palette.text
             },
@@ -762,7 +804,14 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
         let cx = right_x + col as f32 * (cell_w + gap);
         let cy = area.origin.y + 6.0 + row as f32 * (cell_h + gap);
         let tile = Rect::new(cx, cy, cell_w, cell_h);
-        ctx.canvas.rect(tile, 8.0, ctx.canvas.palette.surface);
+        ctx.canvas.rect(
+            tile,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
         ctx.canvas.stroke(tile, 8.0, ctx.canvas.palette.border, 1.0);
         ctx.canvas.icon(
             Rect::new(cx, cy + 16.0, cell_w, 48.0),
@@ -773,7 +822,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
             preset.name(),
             Rect::new(cx + 4.0, cy + 72.0, cell_w - 8.0, 30.0),
             10.5,
-            ctx.canvas.palette.muted,
+            ctx.canvas.palette.text_muted,
             AlignX::Center,
             AlignY::Center,
         );
@@ -788,7 +837,7 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
         &proof,
         Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
         11.5,
-        ctx.canvas.palette.muted,
+        ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
     );
@@ -823,7 +872,7 @@ fn draw_section_system(ctx: &mut DemoCtx<'_, '_>) {
         ),
     ];
 
-    let area = ctx.area;
+    let area = ctx.rect;
     let gap = 10.0;
     let cols = 8usize;
     let card_w = ((area.width() - gap * (cols as f32 - 1.0)) / cols as f32).max(68.0);
@@ -836,7 +885,14 @@ fn draw_section_system(ctx: &mut DemoCtx<'_, '_>) {
         let x = area.origin.x + i as f32 * (card_w + gap);
         let y = area.origin.y + 12.0;
         let card = Rect::new(x, y, card_w, card_h);
-        ctx.canvas.rect(card, 8.0, ctx.canvas.palette.surface);
+        ctx.canvas.rect(
+            card,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
         ctx.canvas.stroke(card, 8.0, ctx.canvas.palette.border, 1.0);
         let icon_r = Rect::new(x, y + 18.0, card_w, 56.0);
         if simulate_fallback {
@@ -863,7 +919,7 @@ fn draw_section_system(ctx: &mut DemoCtx<'_, '_>) {
         badge,
         Rect::new(area.origin.x, area.origin.y + 162.0, area.width(), 24.0),
         11.5,
-        ctx.canvas.palette.muted,
+        ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
     );
@@ -890,7 +946,7 @@ fn draw_section_animated(ctx: &mut DemoCtx<'_, '_>) {
         ("Menu->Close", AnimatedIconPreset::MenuToClose),
     ];
 
-    let area = ctx.area;
+    let area = ctx.rect;
     let gap = 10.0;
     let cols = presets.len();
     let card_w = ((area.width() - gap * (cols as f32 - 1.0)) / cols as f32).max(74.0);
@@ -904,7 +960,14 @@ fn draw_section_animated(ctx: &mut DemoCtx<'_, '_>) {
         let x = area.origin.x + i as f32 * (card_w + gap);
         let y = area.origin.y + 12.0;
         let card = Rect::new(x, y, card_w, card_h);
-        ctx.canvas.rect(card, 8.0, ctx.canvas.palette.surface);
+        ctx.canvas.rect(
+            card,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
         ctx.canvas.stroke(card, 8.0, ctx.canvas.palette.border, 1.0);
         let src = IconSource::Animated(
             AnimatedIconSource::new(*preset, progress).with_reduced_motion(reduced_motion),
@@ -930,7 +993,7 @@ fn draw_section_animated(ctx: &mut DemoCtx<'_, '_>) {
         note,
         Rect::new(area.origin.x, area.origin.y + 170.0, area.width(), 24.0),
         11.5,
-        ctx.canvas.palette.muted,
+        ctx.canvas.palette.text_muted,
         AlignX::Start,
         AlignY::Center,
     );
