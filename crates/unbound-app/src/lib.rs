@@ -1178,6 +1178,10 @@ pub struct AppContext {
     pub window_focused: bool,
     /// Whether the current native window is pinned above other windows (synced by the runner).
     pub window_always_on_top: bool,
+    /// 当前窗口生效或最近请求的后景材质意图（供应用在 `init`/`reduce` 中查询）。
+    window_backdrop: Option<WindowBackdropMaterial>,
+    /// 应用通过 [`Self::set_backdrop`] 排队等待运行时同步至外观意图账本的材质变更。
+    pending_backdrop: Option<Option<WindowBackdropMaterial>>,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
     pub window_fullscreen: bool,
     /// 当前原生窗口是否被完全遮挡或虚拟桌面隐藏（由窗口运行器自动同步）。
@@ -1362,6 +1366,8 @@ impl AppContext {
             window_maximized: false,
             window_focused: true,
             window_always_on_top: false,
+            window_backdrop: None,
+            pending_backdrop: None,
             window_fullscreen: false,
             window_occluded: false,
             os_scale: 1.0,
@@ -2511,6 +2517,18 @@ impl AppContext {
     pub fn set_window_region(&mut self, region: Option<WindowRegion>) {
         self.pending_window_commands
             .push(WindowCommand::SetWindowRegion(region));
+    }
+
+    /// 请求切换当前窗口的后景材质意图；传入 `Some(WindowBackdropMaterial::Transparent)` 可开启纯透明无材质窗口。
+    pub fn set_backdrop(&mut self, backdrop: Option<WindowBackdropMaterial>) {
+        self.window_backdrop = backdrop;
+        self.pending_backdrop = Some(backdrop);
+    }
+
+    /// 返回当前窗口生效或最近请求的后景材质意图。
+    #[must_use]
+    pub const fn backdrop(&self) -> Option<WindowBackdropMaterial> {
+        self.window_backdrop
     }
 
     /// Returns whether the current window is pinned above other windows.
@@ -9775,6 +9793,7 @@ impl<A: Application> AppRuntime<A> {
         ctx.share_timer_tokens(timers.tokens());
         ctx.install_async(async_tx.clone(), None);
         let state = app.init(&mut ctx);
+        let initial_backdrop = ctx.pending_backdrop.take().unwrap_or(None);
         let mut runtime = Self {
             app,
             state,
@@ -9826,7 +9845,7 @@ impl<A: Application> AppRuntime<A> {
             performance: PerformanceCollector::new(),
             debug_sanitizers: false,
             clear_alpha: 1.0,
-            backdrop_intent: AppearanceIntent::Material(None),
+            backdrop_intent: AppearanceIntent::Material(initial_backdrop),
             premultiplied_surface: false,
             node_keys: FxHashMap::default(),
             hit_owners: FxHashMap::default(),
@@ -12422,6 +12441,8 @@ impl<A: Application> AppRuntime<A> {
     /// 关闭后景恢复不透明。窗口运行器在每帧渲染前读取该值，通过外观意图账本按需向系统下发变更。
     pub fn set_backdrop(&mut self, backdrop: Option<WindowBackdropMaterial>) {
         self.backdrop_intent = AppearanceIntent::Material(backdrop);
+        self.ctx.window_backdrop = backdrop;
+        self.ctx.pending_backdrop = None;
     }
 
     /// 当前窗口后景材质意图（若当前为亚克力自定义色调等扩展意图则返回 `None`）。
@@ -20750,6 +20771,9 @@ impl<A: Application> AppRuntime<A> {
         outcome.dirty = outcome.dirty.merge(widget_dirty);
         if widget_consumed {
             outcome.propagation = Propagation::Stop;
+        }
+        if let Some(backdrop) = self.ctx.pending_backdrop.take() {
+            self.backdrop_intent = AppearanceIntent::Material(backdrop);
         }
         if let Some((key, cause)) = self.ctx.request_focus.take() {
             self.focus.focus(key, cause);
