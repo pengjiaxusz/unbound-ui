@@ -20,7 +20,6 @@ use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
-use unbound_icons::{IconAtlas, IconAtlasFormat};
 use unbound_gpu::frame::ManagedExternalTextureDesc;
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
