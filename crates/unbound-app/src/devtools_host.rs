@@ -2080,7 +2080,11 @@ fn update_text_selection_drag_state(
     let Some(mut sel) = devtools.text_selection else {
         return false;
     };
-    let Some(span) = devtools.selectable_spans.iter().find(|s| s.id == sel.span_id) else {
+    let Some(span) = devtools
+        .selectable_spans
+        .iter()
+        .find(|s| s.id == sel.span_id)
+    else {
         return false;
     };
     let next_focus = span.hit_char_index(pointer_x);
@@ -2118,7 +2122,9 @@ fn apply_devtools_wheel_to_state(
         );
         let desc = area.to_scroll_view_desc();
         let before = devtools.tree_scroll.offset();
-        devtools.tree_scroll.jump_to(&desc, before + Vec2::new(0.0, step_y));
+        devtools
+            .tree_scroll
+            .jump_to(&desc, before + Vec2::new(0.0, step_y));
     } else if layout.detail_rect.contains_point(pos) {
         let area = devtools.detail_scrollable_area(
             unbound_widgets::devtools_detail_scroll_key(),
@@ -2127,7 +2133,9 @@ fn apply_devtools_wheel_to_state(
         );
         let desc = area.to_scroll_view_desc();
         let before = devtools.detail_scroll.offset();
-        devtools.detail_scroll.jump_to(&desc, before + Vec2::new(0.0, step_y));
+        devtools
+            .detail_scroll
+            .jump_to(&desc, before + Vec2::new(0.0, step_y));
     }
     true
 }

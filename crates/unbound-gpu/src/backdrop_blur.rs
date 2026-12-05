@@ -1241,14 +1241,7 @@ impl BackdropBlurPipeline {
         }
         // SAFETY: 录制前渲染器已等待该帧槽位退役，且同帧内按单调游标独占 `set_index`。
         unsafe {
-            pipelines.update_blur_set(
-                gpu,
-                slot,
-                set_index,
-                source_view,
-                source_layout,
-                dest_view,
-            );
+            pipelines.update_blur_set(gpu, slot, set_index, source_view, source_layout, dest_view);
         }
         self.blur.bindings[slot][set_index] = Some(binding);
         Ok(ds)

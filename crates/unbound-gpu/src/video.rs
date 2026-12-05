@@ -2472,5 +2472,4 @@ mod tests {
         assert_eq!(ring.acquire(25), (1, None));
         assert_eq!(ring.slot_timeline(0), 30);
     }
-
 }

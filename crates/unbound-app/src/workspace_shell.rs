@@ -32,8 +32,7 @@ use unbound_widgets::{
     CrossSpaceJumpRequest, DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger,
     ExternalSpaceTabEntry, FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState,
     MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, PopoverDesc,
-    SWATCH_SIZE,
-    SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    SWATCH_SIZE, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
     TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripLayout, VerticalTabStripWidget,
@@ -75,7 +74,7 @@ use crate::shell_context_menu::{
 };
 use crate::workspace_delegate::{
     DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContentInset,
-    TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceDelegate,
+    WorkspaceContentRenderContext, WorkspaceDelegate,
 };
 use crate::workspace_drag::{
     DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
@@ -807,7 +806,9 @@ impl WorkspaceWindowShell {
     /// 打开左上角「标签操作与跨空间搜索」浮层并聚焦搜索框。
     pub fn open_tab_actions_flyout(&mut self) {
         self.overflow_menu_group = None;
-        let _ = self.context_menu.dismiss(ContextMenuDismissReason::Replaced);
+        let _ = self
+            .context_menu
+            .dismiss(ContextMenuDismissReason::Replaced);
         self.color_group_editor = None;
         self.tab_actions_flyout.open_and_focus();
     }
@@ -882,7 +883,9 @@ impl WorkspaceWindowShell {
     pub fn open_workspace_spaces_flyout(&mut self) {
         self.tab_actions_flyout.close();
         self.overflow_menu_group = None;
-        let _ = self.context_menu.dismiss(ContextMenuDismissReason::Replaced);
+        let _ = self
+            .context_menu
+            .dismiss(ContextMenuDismissReason::Replaced);
         self.color_group_editor = None;
         self.workspace_spaces_flyout.open();
     }
@@ -946,7 +949,9 @@ impl WorkspaceWindowShell {
                 self.vertical_resize_drag = None;
                 self.vertical_insert_indicator_y = None;
                 self.overflow_menu_group = None;
-                let _ = self.context_menu.dismiss(ContextMenuDismissReason::HostGone);
+                let _ = self
+                    .context_menu
+                    .dismiss(ContextMenuDismissReason::HostGone);
                 self.color_group_editor = None;
                 Ok(None)
             }
@@ -1880,7 +1885,10 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::ContextMenuAction { menu, path } => {
-                if self.context_menu.matches_menu_key(*menu, self.context_menu_key()) {
+                if self
+                    .context_menu
+                    .matches_menu_key(*menu, self.context_menu_key())
+                {
                     if let Some(action) = self.context_menu.activate_path(path) {
                         self.execute_context_action(action, delegate, &mut outcome);
                     }
@@ -2798,8 +2806,13 @@ impl WorkspaceWindowShell {
                         outcome.dirty |= DirtyFlags::PAINT;
                     }
                 }
-                if self.context_menu.matches_menu_key(*node, self.context_menu_key()) {
-                    let _ = self.context_menu.dismiss(ContextMenuDismissReason::ClickOutside);
+                if self
+                    .context_menu
+                    .matches_menu_key(*node, self.context_menu_key())
+                {
+                    let _ = self
+                        .context_menu
+                        .dismiss(ContextMenuDismissReason::ClickOutside);
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
@@ -3504,7 +3517,9 @@ impl WorkspaceWindowShell {
                     );
                     root_ui.context_menu(menu_key, desc, self.context_menu.state());
                 } else {
-                    let _ = self.context_menu.dismiss(ContextMenuDismissReason::HostGone);
+                    let _ = self
+                        .context_menu
+                        .dismiss(ContextMenuDismissReason::HostGone);
                 }
             }
 
@@ -5295,7 +5310,7 @@ mod tests {
     use super::*;
     use crate::Modifiers;
     use crate::shell_context_menu::resolve_shell_action;
-    use crate::workspace_delegate::{WorkspaceMenuAction, WorkspaceTabMeta};
+    use crate::workspace_delegate::{TabContextMenuContext, WorkspaceMenuAction, WorkspaceTabMeta};
     use unbound_input::CommandId;
     use unbound_widgets::{MenuItem, find_menu_item_by_path};
     use unbound_workspace::WorkspacePolicy;

@@ -18,8 +18,8 @@ use std::hash::Hash;
 
 use ash::vk;
 
-use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::deferred_destroy::DeferredDestroyQueue;
+use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::frame::align_up;
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
 

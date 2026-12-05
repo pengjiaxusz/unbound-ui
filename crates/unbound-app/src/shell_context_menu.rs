@@ -324,9 +324,7 @@ pub(crate) fn resolve_shell_action(
                     Some(ShellContextAction::MoveTabToNewWindow { group_id, slot_id })
                 }
                 ID_TAB_TOGGLE_PIN => Some(ShellContextAction::TogglePinTab { group_id, slot_id }),
-                ID_TAB_SPLIT_RIGHT => {
-                    Some(ShellContextAction::SplitTabRight { slot_id, group_id })
-                }
+                ID_TAB_SPLIT_RIGHT => Some(ShellContextAction::SplitTabRight { slot_id, group_id }),
                 ID_TAB_SPLIT_DOWN => Some(ShellContextAction::SplitTabDown { slot_id, group_id }),
                 ID_TAB_MOVE_NESTED => {
                     Some(ShellContextAction::MoveToNestedWorkbench { group_id, slot_id })
@@ -822,13 +820,6 @@ impl ShellContextMenuSession {
         self.service.is_open()
     }
 
-    /// 返回当前单调递增会话令牌（供测试与诊断）。
-    #[must_use]
-    #[cfg(test)]
-    pub(crate) const fn session_token(&self) -> SessionToken {
-        self.service.session_token()
-    }
-
     /// 返回最近一次解散原因（供测试与诊断）。
     #[must_use]
     #[cfg(test)]
@@ -1022,7 +1013,10 @@ mod tests {
 
         let dup = items
             .iter()
-            .find(|i| i.id.as_ref().is_some_and(|id| id.as_str() == ID_TAB_DUPLICATE))
+            .find(|i| {
+                i.id.as_ref()
+                    .is_some_and(|id| id.as_str() == ID_TAB_DUPLICATE)
+            })
             .expect("duplicate item");
         assert_eq!(dup.label, "Duplicate tab");
         assert!(!dup.disabled);
@@ -1042,7 +1036,10 @@ mod tests {
 
         let reopen = items
             .iter()
-            .find(|i| i.id.as_ref().is_some_and(|id| id.as_str() == ID_REOPEN_CLOSED))
+            .find(|i| {
+                i.id.as_ref()
+                    .is_some_and(|id| id.as_str() == ID_REOPEN_CLOSED)
+            })
             .expect("reopen item");
         assert!(!reopen.disabled);
         assert_eq!(
@@ -1140,7 +1137,10 @@ mod tests {
         }));
         let close_all = cg_items
             .iter()
-            .find(|i| i.id.as_ref().is_some_and(|id| id.as_str() == ID_CG_CLOSE_ALL))
+            .find(|i| {
+                i.id.as_ref()
+                    .is_some_and(|id| id.as_str() == ID_CG_CLOSE_ALL)
+            })
             .expect("close all");
         assert!(close_all.danger);
         assert_eq!(close_all.label, "Close all tabs in group");
@@ -1164,7 +1164,10 @@ mod tests {
         }));
         let reopen = strip_items
             .iter()
-            .find(|i| i.id.as_ref().is_some_and(|id| id.as_str() == ID_REOPEN_CLOSED))
+            .find(|i| {
+                i.id.as_ref()
+                    .is_some_and(|id| id.as_str() == ID_REOPEN_CLOSED)
+            })
             .expect("reopen");
         assert!(reopen.disabled);
         assert_eq!(

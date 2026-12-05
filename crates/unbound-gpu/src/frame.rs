@@ -2236,12 +2236,8 @@ impl Renderer {
         &mut self,
         pass: Box<dyn CustomViewportPass>,
     ) -> Result<u32, GpuError> {
-        self.viewport_3d.register_pass(
-            &self.gpu,
-            &self.pipelines,
-            &mut self.external_slots,
-            pass,
-        )
+        self.viewport_3d
+            .register_pass(&self.gpu, &self.pipelines, &mut self.external_slots, pass)
     }
 
     /// 注销指定 3D 视口 Pass：解绑并归还 Bindless 槽位，旧离屏附件推入延迟销毁队列。
@@ -5546,5 +5542,4 @@ mod tests {
 
         renderer.destroy();
     }
-
 }
