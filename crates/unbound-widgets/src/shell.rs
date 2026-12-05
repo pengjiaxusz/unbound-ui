@@ -206,6 +206,10 @@ pub enum ShellIcon {
     DragHandle,
     /// 复位视口（四角定位框）图标。
     ResetView,
+    /// 左侧栏/导航窗格切换图标（Win11 细线外圆角框 + 左侧分隔竖线，与 `PreviewPane` 镜像对称）。
+    PanelLeft,
+    /// 新建文件夹图标（细线文件夹轮廓 + 右下角小加号）。
+    FolderAdd,
 }
 
 /// 跨控件统一图标变体（支持内置 Fluent 几何矢量图标与外部 RGBA8 彩色纹理双通道）。
@@ -487,18 +491,22 @@ pub fn emit_shell_icon_primitives(
             }
         }
         ShellIcon::Layers => {
-            for i in 0..3 {
-                primitives.push(surface(
-                    Rect::new(
-                        c.x - 7.0 + i as f32 * 1.5,
-                        c.y - 5.5 + i as f32 * 4.2,
-                        11.0,
-                        3.2,
-                    ),
-                    1.5,
-                    color,
-                    z,
-                ));
+            // Win11 Fluent 1.25px 细线堆叠图层：顶部菱形细框 + 下方两道细线折角。
+            let top = [c.x, c.y - 6.0];
+            let right = [c.x + 6.2, c.y - 2.6];
+            let bottom = [c.x, c.y + 0.8];
+            let left = [c.x - 6.2, c.y - 2.6];
+            for (a, b) in [
+                (top, right),
+                (right, bottom),
+                (bottom, left),
+                (left, top),
+                ([c.x - 6.2, c.y + 0.4], [c.x, c.y + 3.6]),
+                ([c.x, c.y + 3.6], [c.x + 6.2, c.y + 0.4]),
+                ([c.x - 6.2, c.y + 3.2], [c.x, c.y + 6.4]),
+                ([c.x, c.y + 6.4], [c.x + 6.2, c.y + 3.2]),
+            ] {
+                curve_stroke(a, b, 1.25, color, z, primitives, payloads);
             }
         }
         ShellIcon::ChevronDown => {
@@ -1409,22 +1417,22 @@ pub fn emit_shell_icon_primitives(
             }
         }
         ShellIcon::Settings => {
-            // 标准 8 齿齿轮：外圆环 + 8 方向短齿（含 45 度对角齿）+ 中心小圆孔。
+            // Win11 Fluent 1.25px 细线 8 齿齿轮：纤细外环 + 8 个精致短齿 + 细内圆，留出充足负空间。
             primitives.push(outlined(
-                Rect::new(c.x - 4.6, c.y - 4.6, 9.2, 9.2),
-                4.6,
+                Rect::new(c.x - 4.8, c.y - 4.8, 9.6, 9.6),
+                4.8,
                 Token::NONE,
                 color,
-                1.8,
+                1.25,
                 0.0,
                 z,
             ));
             primitives.push(outlined(
-                Rect::new(c.x - 1.8, c.y - 1.8, 3.6, 3.6),
-                1.8,
+                Rect::new(c.x - 2.0, c.y - 2.0, 4.0, 4.0),
+                2.0,
                 Token::NONE,
                 color,
-                1.2,
+                1.25,
                 0.0,
                 z,
             ));
@@ -1432,9 +1440,9 @@ pub fn emit_shell_icon_primitives(
                 let rad = deg.to_radians();
                 let (sin_a, cos_a) = rad.sin_cos();
                 curve_stroke(
-                    [c.x + cos_a * 4.4, c.y + sin_a * 4.4],
-                    [c.x + cos_a * 6.8, c.y + sin_a * 6.8],
-                    2.0,
+                    [c.x + cos_a * 4.6, c.y + sin_a * 4.6],
+                    [c.x + cos_a * 6.6, c.y + sin_a * 6.6],
+                    1.25,
                     color,
                     z,
                     primitives,
@@ -2843,6 +2851,44 @@ pub fn emit_shell_icon_primitives(
                 z,
             ));
         }
+        ShellIcon::PanelLeft => {
+            // Win11 细线左侧栏图标：1.25px 外圆角框 + 左侧分隔竖线（与 PreviewPane 镜像对称）。
+            primitives.push(outlined(
+                Rect::new(c.x - 6.6, c.y - 5.2, 13.2, 10.4),
+                1.8,
+                Token::NONE,
+                color,
+                1.25,
+                0.0,
+                z,
+            ));
+            curve_stroke(
+                [c.x - 2.2, c.y - 4.8],
+                [c.x - 2.2, c.y + 4.8],
+                1.25,
+                color,
+                z + 1,
+                primitives,
+                payloads,
+            );
+        }
+        ShellIcon::FolderAdd => {
+            // Win11 细线新建文件夹：1.25px 文件夹轮廓 + 右下角小加号。
+            for (a, b) in [
+                ([c.x - 6.2, c.y - 3.6], [c.x - 6.2, c.y - 5.2]),
+                ([c.x - 6.2, c.y - 5.2], [c.x - 1.4, c.y - 5.2]),
+                ([c.x - 1.4, c.y - 5.2], [c.x, c.y - 3.6]),
+                ([c.x, c.y - 3.6], [c.x + 6.2, c.y - 3.6]),
+                ([c.x + 6.2, c.y - 3.6], [c.x + 6.2, c.y + 0.2]),
+                ([c.x - 6.2, c.y - 3.6], [c.x - 6.2, c.y + 5.0]),
+                ([c.x - 6.2, c.y + 5.0], [c.x + 0.6, c.y + 5.0]),
+                // 右下角小加号
+                ([c.x + 2.0, c.y + 3.8], [c.x + 6.8, c.y + 3.8]),
+                ([c.x + 4.4, c.y + 1.4], [c.x + 4.4, c.y + 6.2]),
+            ] {
+                curve_stroke(a, b, 1.25, color, z, primitives, payloads);
+            }
+        }
     }
 
     // 统一将 ShellIcon 全部矢量图元提升至 SubElement::Content，
@@ -4170,6 +4216,9 @@ mod tests {
             ShellIcon::RotateCw,
             ShellIcon::DragHandle,
             ShellIcon::ResetView,
+            ShellIcon::PanelLeft,
+            ShellIcon::FolderAdd,
+            ShellIcon::Layers,
         ];
         let small = Rect::new(0.0, 0.0, 16.0, 16.0);
         let large = Rect::new(4.0, 4.0, 32.0, 32.0);

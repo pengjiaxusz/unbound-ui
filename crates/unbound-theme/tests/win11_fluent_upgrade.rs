@@ -18,7 +18,12 @@ fn composite_over(fg: Color, bg: Color) -> Color {
 
 /// 校验单个调色板中的新增 Win11 语义令牌均为有限、非全透明颜色。
 fn assert_new_tokens_valid(palette: &Palette, label: &str) {
-    for token in [Token::INFO, Token::INFO_SOFT, Token::EXPANDER_CONTENT_BG] {
+    for token in [
+        Token::INFO,
+        Token::INFO_SOFT,
+        Token::EXPANDER_CONTENT_BG,
+        Token::CHROME_SURFACE,
+    ] {
         let color = palette.color(token);
         assert!(
             color.is_finite(),
@@ -34,7 +39,12 @@ fn assert_new_tokens_valid(palette: &Palette, label: &str) {
 
 #[test]
 fn new_win11_tokens_are_valid_and_distinct_from_none_across_themes() {
-    let new_tokens = [Token::INFO, Token::INFO_SOFT, Token::EXPANDER_CONTENT_BG];
+    let new_tokens = [
+        Token::INFO,
+        Token::INFO_SOFT,
+        Token::EXPANDER_CONTENT_BG,
+        Token::CHROME_SURFACE,
+    ];
 
     // 1. 令牌 ID 与 Token::NONE 不冲突、两两唯一且已注册进全局 TOKENS 与名称表。
     for (i, &token) in new_tokens.iter().enumerate() {
@@ -64,6 +74,7 @@ fn new_win11_tokens_are_valid_and_distinct_from_none_across_themes() {
         Token::EXPANDER_CONTENT_BG.name(),
         Some("EXPANDER_CONTENT_BG")
     );
+    assert_eq!(Token::CHROME_SURFACE.name(), Some("CHROME_SURFACE"));
 
     // 2. 在 Win11 明暗调色板、Standard 与全部专业产品预设中均解析为有效非全透明色。
     assert_new_tokens_valid(&win11::dark(), "win11::dark");

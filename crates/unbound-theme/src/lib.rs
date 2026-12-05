@@ -415,6 +415,8 @@ impl Token {
     pub const INFO_SOFT: Self = Self(120);
     /// 展开器内容区背景色（对齐 WinUI 3 `ExpanderContentBackground`，暗色略深于卡片）。
     pub const EXPANDER_CONTENT_BG: Self = Self(121);
+    /// 透明云母壳层叠加表面色（对齐 WinUI 3 `LayerOnMicaBaseAltFillColorDefault`，供壳层选中标签、外凹角与地址栏共享）。
+    pub const CHROME_SURFACE: Self = Self(122);
 
     /// 按嵌套深度返回递进的工作台背景表面令牌（深度 `0` 为顶层主工作区）。
     #[must_use]
@@ -564,6 +566,7 @@ impl Token {
             Self::INFO => Some("INFO"),
             Self::INFO_SOFT => Some("INFO_SOFT"),
             Self::EXPANDER_CONTENT_BG => Some("EXPANDER_CONTENT_BG"),
+            Self::CHROME_SURFACE => Some("CHROME_SURFACE"),
             _ => None,
         }
     }
@@ -576,7 +579,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 121] = [
+pub const TOKENS: [Token; 122] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -698,6 +701,7 @@ pub const TOKENS: [Token; 121] = [
     Token::INFO,
     Token::INFO_SOFT,
     Token::EXPANDER_CONTENT_BG,
+    Token::CHROME_SURFACE,
 ];
 
 /// 当前激活的主题。
@@ -965,6 +969,7 @@ impl ThemeSet {
                     Token::EXPANDER_CONTENT_BG,
                     Color::from_srgb8(248, 249, 251, 255),
                 ),
+                (Token::CHROME_SURFACE, Color::from_srgb8(255, 255, 255, 179)),
                 (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(241, 242, 246, 255),
@@ -1191,6 +1196,10 @@ impl ThemeSet {
                     Color::from_srgb8(22, 23, 29, 255),
                 ),
                 (
+                    Token::CHROME_SURFACE,
+                    Color::from_srgb8(255, 255, 255, crate::win11::veil(20)),
+                ),
+                (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(34, 36, 43, 255),
                 ),
@@ -1392,6 +1401,7 @@ impl ThemeSet {
             (Token::INFO, Color::from_srgb8(0, 230, 255, 255)),
             (Token::INFO_SOFT, Color::from_srgb8(0, 48, 60, 255)),
             (Token::EXPANDER_CONTENT_BG, Color::BLACK),
+            (Token::CHROME_SURFACE, Color::BLACK),
             (
                 Token::CONTROL_DISABLED_BG,
                 Color::from_srgb8(32, 32, 32, 255),
@@ -1984,9 +1994,10 @@ mod tests {
             Token::EXPANDER_CONTENT_BG.name(),
             Some("EXPANDER_CONTENT_BG")
         );
+        assert_eq!(Token::CHROME_SURFACE.name(), Some("CHROME_SURFACE"));
 
         // 未分配的槽位 ID 必须返回 None。
-        assert_eq!(Token::new(122).name(), None);
+        assert_eq!(Token::new(123).name(), None);
         assert_eq!(Token::new(256).name(), None);
         assert_eq!(Token::new(u16::MAX).name(), None);
     }

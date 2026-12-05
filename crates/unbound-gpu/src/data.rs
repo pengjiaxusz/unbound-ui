@@ -42,6 +42,8 @@ pub enum PrimType {
     Triangle = 9,
     /// 单图元解析圆弧（圆心、半径、中心角与半扫角存放在 `GpuPayload`，无分段接缝）。
     Arc = 10,
+    /// 单图元外凹圆角（用于壳层标签页底部与下方表面衔接的向外平滑圆角）。
+    ConcaveCorner = 11,
 }
 
 impl PrimType {
@@ -58,6 +60,7 @@ impl PrimType {
             8 => Self::ProceduralGrid,
             9 => Self::Triangle,
             10 => Self::Arc,
+            11 => Self::ConcaveCorner,
             _ => Self::RoundedRect,
         }
     }
@@ -1654,6 +1657,9 @@ mod tests {
         assert_eq!(PrimType::Triangle as u8, 9);
         assert_eq!(PrimType::from_u8(9), PrimType::Triangle);
         assert!(!PrimType::Triangle.is_text());
+        assert_eq!(PrimType::ConcaveCorner as u8, 11);
+        assert_eq!(PrimType::from_u8(11), PrimType::ConcaveCorner);
+        assert!(!PrimType::ConcaveCorner.is_text());
 
         // 标志位互不重叠。
         let new_flags = [

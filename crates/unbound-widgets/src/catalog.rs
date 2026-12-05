@@ -2219,6 +2219,19 @@ where
                 fn(usize) -> ControlState,
                 ControlState,
             ) -> WidgetOutput = crate::tabs::emit_tabs_with_control_states;
+            let _: fn(u64, &TabsDesc, f32, ControlState, TabsTokens) -> WidgetOutput =
+                crate::tabs::emit_tabs_add_dropdown;
+            #[allow(clippy::type_complexity)]
+            let _: fn(
+                u64,
+                &TabsDesc,
+                &TabsState,
+                &mut crate::TextCtx<'_>,
+                fn(usize) -> ControlState,
+                fn(usize) -> ControlState,
+                ControlState,
+                ControlState,
+            ) -> WidgetOutput = crate::tabs::emit_tabs_with_split_add_control_states;
             let titles = ["One", "Two", "Three"];
             let desc = TabsDesc::new(
                 Rect::new(o.x, o.y, rect.size.x, rect.size.y.min(36.0)),
