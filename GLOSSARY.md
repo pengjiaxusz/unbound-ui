@@ -199,7 +199,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 
 ## 按钮原生矢量图标
 
-通过按钮描述符直接声明的框架内置矢量图标槽（复用外壳矢量图标集合与按钮前景色令牌），而非在按钮文案字符串中混入 Unicode 符号或依赖外部纹理。它确保跨字体、跨主题对齐一致，避免触发系统彩色 Emoji 回退与基线溢出。
+通过按钮描述符直接声明的框架图标槽，而非在按钮文案字符串中混入 Unicode 符号或依赖裸外部纹理；确保跨字体、跨主题对齐一致，避免触发系统彩色 Emoji 回退与基线溢出。按 ADR-0078，早期硬编码 `ShellIcon` 矢量槽已被 `WidgetIcon::Source(IconSource)` 与 `FluentIcon` 全面取代。
 
 ## 自适应表单标签列
 
@@ -286,7 +286,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 *避免使用*：硬编码 Segoe Fluent Icons、系统私有字体、PUA 字体补丁
 
 **符号图标回退（Symbol Icon Fallback）**：
-控件在渲染 Fluent 符号图标时遵循的双路径契约：存在可用符号字体时优先发射系统符号字形以对齐 WinUI 3 原生观感；在非 Windows 平台、缺少字体或测试禁用策略下自动回退到校准后的 `ShellIcon` 解析矢量几何，实现零内嵌字体膨胀与零缺字豆腐块。它区别于始终走纯矢量的按钮原生矢量图标。
+控件在渲染 Fluent 符号图标时遵循的双路径契约：存在可用符号字体时优先发射系统符号字形以对齐 WinUI 3 原生观感；在非 Windows 平台、缺少字体或测试禁用策略下自动回退到 MIT 许可的 `FluentIcon` 物理像素光栅化矢量图标（ADR-0078，取代早期硬编码 `ShellIcon`），实现零内嵌字体膨胀与零缺字豆腐块。
 *避免使用*：缺字兜底、静态图标替换、强制矢量覆盖
 
 ## 主题过渡
@@ -946,3 +946,25 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 ## DevTools 本地化词表（DevToolsStrings）
 
 位于 `unbound-widgets::devtools` 的零分配静态双语（`en-US` / `zh-CN`）文案表，配合 `DevToolsLocale` 与运行时对 `AppContext::locale()` 的同步机制，实现 DevTools 面板工具栏、页签、属性分组与右键菜单的实时语言切换，且不引入 `unbound-widgets` 对 `unbound-app` 的反向依赖。
+
+## 统一图标系统与物理像素光栅化（ADR-0078）
+
+**统一图标源（IconSource）**：
+覆盖 8 大主流图标形态（`FluentIcon` 内置语义矢量、`SvgIconSource`、`PathIconSource`、`SymbolIconSource` / `FontIconSource`、`BitmapIconSource` / `ImageIconSource`、`LayeredIconSource` / `DuotonePreset`、`SystemIconSource`、`AnimatedIconSource`）的单一权威数据抽象（ADR-0078）。所有控件统一通过单槽位 `WidgetIcon::Source(IconSource)` 与 `UiCanvas::icon` / `icon_with_options` 消费，彻底取代旧硬编码 `ShellIcon`、`IconId`/`IconPack` 及占位图标实现。
+*避免使用*：硬编码 `ShellIcon`、控件双图标字段（`shell_icon` + `widget_icon`）、占位图标控件
+
+**物理像素图标图集（IconAtlas）**：
+由纯 CPU crate `crates/unbound-icons`（`resvg` + `tiny-skia`）按精确物理像素 `(logical * scale_factor).round()` 光栅化并托管的双通道每窗共享图集（ADR-0078），零 GLSL 着色器改动复用现有管线：单色与分层双色掩码占 `u_atlas_r8[56..64]` + `PRIM_GLYPH`（主题与强调色切换 `0 µs` 重光栅化），多色与系统图标占 `u_atlas_rgba[40..48]` + `PRIM_IMAGE`（静止 `NEAREST` 1:1 / 动画 `BILINEAR`）；以物理尺寸为缓存键并采用 Shelf + `FreeRect` + 帧代际 LRU 回收。
+*避免使用*：逻辑像素拉伸图标缓存、多色图标走 `PRIM_GLYPH_COLOR`、DPI 切换整表清空
+
+**分层双色图标（Layered / Duotone Icon）**：
+由 2 个及以上独立矢量/位图图层（`LayeredIconSource` / `DuotonePreset`）构成的复合语义图标（ADR-0078），各层独立光栅化为 `u_atlas_r8` 单通道掩码（`DuotoneLayer(u8)`）并在同一对齐矩形上按 Z 序发射多个 `PRIM_GLYPH`，分别绑定 `Foreground`、`Accent` 或指定语义 `Token` 与独立 `opacity`；显存仅为单张 RGBA8 的一半且切换主题/Accent 严格零重光栅化。
+*避免使用*：烘烤死色的双色 PNG、切主题重光栅化 RGBA 双色图标
+
+**运行时系统图标（SystemIcon）**：
+面向文件管理器与系统集成场景的平台原生图标源（`SystemIconSource`，含 `Stock` 库存图标、`FileExtension` 扩展名关联与 `FilePath` 路径图标，ADR-0078）。在 Windows 上仅于运行时通过公开 Win32 API（`SHGetStockIconInfo` / `SHGetFileInfoW` / `IShellItemImageFactory`）按需提取至进程内存图集并立即释放句柄，严禁静态提取、落盘或打包分发；在非 Windows 平台、无头测试或 API 失败时确定性回退至对应 `FluentIcon`。
+*避免使用*：打包 Windows 系统图标资产、持久化缓存系统图标到仓库
+
+**单趟 Alpha 外扩（1-Pass Alpha Bleeding）**：
+在多色与系统图标上传至 `u_atlas_rgba` 前，对带 `1px` 透明外框的反预乘直通 RGBA8 缓冲区执行的单趟 8-邻域 RGB 外扩处理（ADR-0078）：将邻域 `a > 0` 像素的 RGB 均值写入相邻 `a == 0` 透明像素的 RGB 通道并保持 `a = 0`。它确保动画态 `BILINEAR` 跨边缘采样时颜色连续、在深色背景上严格 `0 px` 暗边/黑晕，同时不影响静止态透明区不可见性。
+*避免使用*：纯黑透明 `[0,0,0,0]` 边缘填充、预乘纹理直接做直通混合
