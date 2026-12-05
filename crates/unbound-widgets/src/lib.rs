@@ -2121,10 +2121,15 @@ impl WidgetOutput {
             return;
         }
         let overlays = core::mem::take(&mut self.overlays);
-        let base_z = self
+        let prim_max_z = self
             .primitives
             .iter()
             .map(GpuPrimitiveInstance::depth_u16)
+            .max();
+        let icon_max_z = self.icons.iter().map(|c| c.options.z).max();
+        let base_z = prim_max_z
+            .into_iter()
+            .chain(icon_max_z)
             .max()
             .unwrap_or(500)
             .min(unbound_abi::ZBand::FLOW_MAX.saturating_sub(32));

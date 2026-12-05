@@ -6602,6 +6602,7 @@ fn draw_navigation_view_pane(
         sub_focus_order: remapped_focus.into(),
         scroll_areas: Default::default(),
         overlays: nav_output.overlays.clone(),
+        icons: nav_output.icons.clone(),
         ..Default::default()
     };
 

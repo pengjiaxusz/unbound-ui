@@ -732,7 +732,7 @@ impl<'a> Canvas<'a> {
             for mut primitive in icon_prims {
                 primitive.z_and_opacity =
                     GpuPrimitiveInstance::pack_z_opacity(self.next_z(), primitive.opacity());
-                if icon_payload_base != 0 {
+                if icon_payload_base != 0 && WidgetOutput::primitive_uses_payload(&primitive) {
                     primitive.extra_payload_idx = primitive
                         .extra_payload_idx
                         .saturating_add(icon_payload_base);
