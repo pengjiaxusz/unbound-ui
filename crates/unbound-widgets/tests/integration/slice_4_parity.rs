@@ -521,8 +521,8 @@ fn font_icon_normal_and_disabled_states() {
         assert_eq!(fixture.total_size.y, CANONICAL_FONT_ICON_SIZE);
 
         assert!(
-            !fixture.output.primitives.is_empty(),
-            "FontIcon must emit vector icon primitives"
+            !fixture.output.primitives.is_empty() || !fixture.output.icons.is_empty(),
+            "FontIcon must emit symbol glyph or deferred icon command"
         );
 
         // 2. 禁用态校验
@@ -533,6 +533,13 @@ fn font_icon_normal_and_disabled_states() {
             .primitives
             .iter()
             .map(|p| Token::new(p.fill_token_or_uv as u16))
+            .chain(
+                disabled_fixture
+                    .output
+                    .icons
+                    .iter()
+                    .map(|c| c.options.effective_color()),
+            )
             .collect();
         assert!(!icon_tokens.is_empty());
         assert!(

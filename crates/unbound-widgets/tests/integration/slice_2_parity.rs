@@ -242,6 +242,13 @@ fn command_bar_normal_and_disabled_and_focused_states() {
             .primitives
             .iter()
             .map(|p| Token::new(p.fill_token_or_uv as u16))
+            .chain(
+                disabled
+                    .output
+                    .icons
+                    .iter()
+                    .map(|c| c.options.effective_color()),
+            )
             .collect();
         assert!(icon_tokens.contains(&Token::TEXT_DISABLED));
         assert!(!icon_tokens.contains(&Token::TEXT_PRIMARY));

@@ -1050,6 +1050,13 @@ fn command_bar_normal_renders_two_commands_separator_and_more_button() {
             .primitives
             .iter()
             .map(|p| Token::new(p.fill_token_or_uv as u16))
+            .chain(
+                fixture
+                    .output
+                    .icons
+                    .iter()
+                    .map(|c| c.options.effective_color()),
+            )
             .collect();
 
         assert!(
@@ -1076,6 +1083,13 @@ fn command_bar_disabled_and_focused_states() {
             .primitives
             .iter()
             .map(|p| Token::new(p.fill_token_or_uv as u16))
+            .chain(
+                disabled_fixture
+                    .output
+                    .icons
+                    .iter()
+                    .map(|c| c.options.effective_color()),
+            )
             .collect();
 
         assert!(
