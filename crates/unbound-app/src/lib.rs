@@ -13724,7 +13724,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                     // 仅保留显式可交互或已挂载内置控件的节点；非交互的纯表面屏障容器在遮蔽态覆盖层内直接吞掉滚轮，
                     // 避免向应用层冒泡伪造的 `Wheel` 事件。
-                    self.is_mounted_widget(*node)
+                    self.ctx.is_mounted_widget(*node)
                         || self
                             .node_keys
                             .get(node)
