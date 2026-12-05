@@ -783,3 +783,72 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         "clicking over floating acrylic island button while alert_dialog is open must not pierce modal scrim"
     );
 }
+
+#[test]
+fn modal_scrim_dismissible_real_click_delivers_declared_scrim_key() {
+    const ROOT_MODAL_KEY: u64 = 0x7300_0001;
+    const SCRIM_KEY: u64 = 0x7300_0002;
+    const CARD_KEY: u64 = 0x7300_0003;
+
+    #[derive(Default)]
+    struct ScrimClickState {
+        scrim_clicked: usize,
+        open: bool,
+    }
+
+    struct ScrimClickApp;
+
+    impl Application for ScrimClickApp {
+        type State = ScrimClickState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ScrimClickState {
+                scrim_clicked: 0,
+                open: true,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event
+                && node == SCRIM_KEY
+            {
+                state.scrim_clicked += 1;
+                state.open = false;
+                return EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT));
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            if state.open {
+                let modal = StandardModal::new(ROOT_MODAL_KEY, ModalSizePreset::Sm)
+                    .scrim_key(SCRIM_KEY)
+                    .card_key(CARD_KEY)
+                    .custom_size(320.0, 220.0)
+                    .close_button(false)
+                    .scrim_dismissible(true);
+                ui.modal(modal, |body| {
+                    body.text_primary(0x7300_0004, "Scrim Click Test", 14.0, 600);
+                });
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(ScrimClickApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 点击卡片外左上角遮罩空白区，必须回传声明的 SCRIM_KEY 并关闭模态框。
+    let outside = Vec2::new(16.0, 16.0);
+    let _ = rt.pointer_down(outside, PointerButton::Left);
+    let _ = rt.pointer_up(outside, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.state().scrim_clicked, 1);
+    assert!(!rt.state().open);
+}
