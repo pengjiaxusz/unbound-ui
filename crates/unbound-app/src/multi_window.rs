@@ -618,6 +618,8 @@ impl<A: Application> WindowContext<A> {
         WindowAppearanceHost {
             appearance: &mut self.appearance,
             renderer: &mut self.renderer,
+            surface_alpha: &mut self.surface_alpha,
+            swapchain_dirty: &mut self.swapchain_dirty,
             frame_metrics: self.frame_metrics.as_deref(),
             app_icon: &self.app_icon,
             applied_icon_dark: &mut self.applied_icon_dark,
@@ -5683,6 +5685,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     self.flush_deferred_reveal_fallback(id, state, window);
                     return Flow::Continue;
                 }
+                ctx.runtime.set_premultiplied_surface(
+                    composite_alpha == CompositeAlphaMode::PreMultiplied,
+                );
                 let (actual_w, actual_h) = swapchain.extent();
                 if should_retry_swapchain_after_recreate((width, height), (actual_w, actual_h)) {
                     ctx.swapchain_dirty = true;

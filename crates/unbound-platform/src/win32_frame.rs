@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 pub use unbound_math::Rect;
 
-/// Windows 11 DWM 窗口背景材质（对齐下游渲染工具的 5 档材质枚举）。
+/// Windows 11 DWM 窗口背景材质。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WindowBackdropMaterial {
     /// 跟随系统默认策略（`DWMSBT_AUTO`）。
@@ -30,6 +30,9 @@ pub enum WindowBackdropMaterial {
     Acrylic,
     /// 禁用背景材质，回退至纯色不透明背景（`DWMSBT_NONE`）。
     None,
+    /// 纯透明无系统材质（`DWMSBT_NONE` + 全客户区 DWM 帧扩展 + 关闭系统圆角），
+    /// 供按像素 Alpha 合成透视桌面的自定义透明与异形窗口使用。
+    Transparent,
 }
 
 impl WindowBackdropMaterial {
@@ -37,11 +40,12 @@ impl WindowBackdropMaterial {
     #[must_use]
     pub const fn dwm_backdrop_type_raw(self) -> i32 {
         match self {
-            Self::System => 0,  // DWMSBT_AUTO
-            Self::None => 1,    // DWMSBT_NONE
-            Self::Mica => 2,    // DWMSBT_MAINWINDOW
-            Self::Acrylic => 3, // DWMSBT_TRANSIENTWINDOW
-            Self::Tabbed => 4,  // DWMSBT_TABBEDWINDOW
+            Self::System => 0,      // DWMSBT_AUTO
+            Self::None => 1,        // DWMSBT_NONE
+            Self::Transparent => 1, // DWMSBT_NONE（无系统材质，保留全客户区帧扩展透视桌面）
+            Self::Mica => 2,        // DWMSBT_MAINWINDOW
+            Self::Acrylic => 3,     // DWMSBT_TRANSIENTWINDOW
+            Self::Tabbed => 4,      // DWMSBT_TABBEDWINDOW
         }
     }
 }
@@ -899,6 +903,17 @@ mod win32 {
         let extended = material != WindowBackdropMaterial::None;
         let val = material.dwm_backdrop_type_raw();
         let cfg = borderless_dwm_config(hwnd);
+        let effective_corner =
+            super::resolve_backdrop_corner_preference(material, cfg.corner_preference);
+        let corner_pref = to_dwm_corner_preference(effective_corner);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd_ptr,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner_pref).cast::<c_void>(),
+                core::mem::size_of_val(&corner_pref) as u32,
+            );
+        }
         let ok = unsafe { refresh_dwm_backdrop(hwnd_ptr, val, extended, cfg.borderless_shadow) };
         if let Some(metrics) = subclass_metrics(hwnd) {
             metrics.backdrop_extended.store(extended, Ordering::Release);
@@ -1373,7 +1388,27 @@ pub const fn backdrop_dwm_frame_margins_with_shadow(
         WindowBackdropMaterial::System
         | WindowBackdropMaterial::Mica
         | WindowBackdropMaterial::Acrylic
-        | WindowBackdropMaterial::Tabbed => (-1, -1, -1, -1),
+        | WindowBackdropMaterial::Tabbed
+        | WindowBackdropMaterial::Transparent => (-1, -1, -1, -1),
+    }
+}
+
+/// 解析给定后景材质下应写入 `DWMWA_WINDOW_CORNER_PREFERENCE` 的圆角偏好。
+///
+/// [`WindowBackdropMaterial::Transparent`] 强制使用 [`WindowCornerPreference::DoNotRound`]
+/// 避免 DWM 系统圆角遮罩裁切透明异形窗口；切回其他材质时自动恢复窗口配置的原始圆角偏好。
+#[must_use]
+pub const fn resolve_backdrop_corner_preference(
+    material: WindowBackdropMaterial,
+    configured: crate::window::WindowCornerPreference,
+) -> crate::window::WindowCornerPreference {
+    match material {
+        WindowBackdropMaterial::Transparent => crate::window::WindowCornerPreference::DoNotRound,
+        WindowBackdropMaterial::System
+        | WindowBackdropMaterial::Mica
+        | WindowBackdropMaterial::Tabbed
+        | WindowBackdropMaterial::Acrylic
+        | WindowBackdropMaterial::None => configured,
     }
 }
 
@@ -1487,6 +1522,7 @@ mod tests {
             WindowBackdropMaterial::Mica,
             WindowBackdropMaterial::Acrylic,
             WindowBackdropMaterial::Tabbed,
+            WindowBackdropMaterial::Transparent,
         ] {
             assert_eq!(
                 backdrop_dwm_frame_margins(mat),
@@ -1533,6 +1569,44 @@ mod tests {
             WindowBackdropMaterial::None.dwm_backdrop_type_raw()
         );
         assert!(!set_window_backdrop(0, WindowBackdropMaterial::Mica));
+        assert!(!set_window_backdrop(0, WindowBackdropMaterial::Transparent));
+    }
+
+    #[test]
+    fn transparent_backdrop_uses_dwmsbt_none_sheet_of_glass_and_unrounded_corners() {
+        use crate::window::WindowCornerPreference;
+
+        assert_eq!(
+            WindowBackdropMaterial::Transparent.dwm_backdrop_type_raw(),
+            WindowBackdropMaterial::None.dwm_backdrop_type_raw(),
+            "Transparent must request DWMSBT_NONE (1) without a DWM system material"
+        );
+        assert_eq!(
+            backdrop_dwm_frame_margins_with_shadow(WindowBackdropMaterial::Transparent, false),
+            (-1, -1, -1, -1),
+            "Transparent must keep full client area DWM frame extension"
+        );
+        assert_eq!(
+            resolve_backdrop_corner_preference(
+                WindowBackdropMaterial::Transparent,
+                WindowCornerPreference::Round,
+            ),
+            WindowCornerPreference::DoNotRound,
+            "Transparent must force DWMWCP_DONOTROUND"
+        );
+        for non_transparent in [
+            WindowBackdropMaterial::None,
+            WindowBackdropMaterial::System,
+            WindowBackdropMaterial::Mica,
+            WindowBackdropMaterial::Tabbed,
+            WindowBackdropMaterial::Acrylic,
+        ] {
+            assert_eq!(
+                resolve_backdrop_corner_preference(non_transparent, WindowCornerPreference::Round),
+                WindowCornerPreference::Round,
+                "{non_transparent:?} must restore configured corner preference"
+            );
+        }
     }
 
     #[test]

@@ -998,11 +998,31 @@ pub(crate) mod win32 {
             return;
         };
 
+        // `SetWindowRgn` 以窗口外框左上角为原点，而上游传入的裁剪形状基于客户区物理坐标；
+        // 无边框/最大化窗口常存在 7–8px 不可见非客户区边框，先将客户区原点换算为窗口外框偏移。
+        let mut win_rect = RECT::default();
+        let mut client_origin = POINT { x: 0, y: 0 };
+        let offset = if unsafe {
+            GetWindowRect(hwnd, &mut win_rect).is_ok()
+                && ClientToScreen(hwnd, &mut client_origin).as_bool()
+        } {
+            super::client_to_window_region_offset(
+                win_rect.left,
+                win_rect.top,
+                client_origin.x,
+                client_origin.y,
+            )
+        } else {
+            (0, 0)
+        };
+
         let mut combined: Option<HRGN> = None;
         for shape in &region.shapes {
             let next = match shape {
                 WindowRegionShape::Rect(rect) => {
-                    let Some((left, top, right, bottom)) = win32_region_rect_bounds(*rect) else {
+                    let Some((left, top, right, bottom)) =
+                        super::translate_region_rect_bounds(*rect, offset)
+                    else {
                         continue;
                     };
                     unsafe { CreateRectRgn(left, top, right, bottom) }
@@ -1011,8 +1031,13 @@ pub(crate) mod win32 {
                     if points.len() < 3 {
                         continue;
                     }
-                    let win_points: Vec<POINT> =
-                        points.iter().map(|pt| POINT { x: pt.x, y: pt.y }).collect();
+                    let win_points: Vec<POINT> = points
+                        .iter()
+                        .map(|pt| {
+                            let (x, y) = super::translate_region_point(pt.x, pt.y, offset);
+                            POINT { x, y }
+                        })
+                        .collect();
                     unsafe { CreatePolygonRgn(&win_points, ALTERNATE) }
                 }
             };
@@ -1537,6 +1562,24 @@ pub(crate) const fn resolve_client_extent(
 
 /// 将 [`crate::window::WindowRegionRect`] 规范化为 Win32 `CreateRectRgn` 所需的
 /// `(left, top, right, bottom)`；空矩形返回 `None`，右/下边界采用无符号饱和加法防止 `i32::MAX` 溢出。
+/// 计算客户区左上角相对于窗口外框左上角的物理像素偏移 `(offset_x, offset_y)`。
+#[cfg(any(windows, test))]
+#[must_use]
+#[inline]
+pub(crate) const fn client_to_window_region_offset(
+    window_left: i32,
+    window_top: i32,
+    client_screen_x: i32,
+    client_screen_y: i32,
+) -> (i32, i32) {
+    (
+        client_screen_x.saturating_sub(window_left),
+        client_screen_y.saturating_sub(window_top),
+    )
+}
+
+/// 将 [`crate::window::WindowRegionRect`] 规范化为 Win32 `CreateRectRgn` 所需的
+/// `(left, top, right, bottom)`；空矩形返回 `None`，右/下边界采用无符号饱和加法防止 `i32::MAX` 溢出。
 #[cfg(any(windows, test))]
 #[must_use]
 #[inline]
@@ -1553,6 +1596,35 @@ pub(crate) const fn win32_region_rect_bounds(
             rect.y.saturating_add_unsigned(rect.height),
         ))
     }
+}
+
+/// 将客户区物理坐标矩形平移 `(offset_x, offset_y)` 至窗口外框坐标系并规范化为 `CreateRectRgn` 边界。
+#[cfg(any(windows, test))]
+#[must_use]
+#[inline]
+pub(crate) const fn translate_region_rect_bounds(
+    rect: crate::window::WindowRegionRect,
+    offset: (i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let Some((raw_left, raw_top, _, _)) = win32_region_rect_bounds(rect) else {
+        return None;
+    };
+    let left = raw_left.saturating_add(offset.0);
+    let top = raw_top.saturating_add(offset.1);
+    Some((
+        left,
+        top,
+        left.saturating_add_unsigned(rect.width),
+        top.saturating_add_unsigned(rect.height),
+    ))
+}
+
+/// 将客户区物理坐标点平移 `(offset_x, offset_y)` 至窗口外框坐标系（饱和防溢出）。
+#[cfg(any(windows, test))]
+#[must_use]
+#[inline]
+pub(crate) const fn translate_region_point(x: i32, y: i32, offset: (i32, i32)) -> (i32, i32) {
+    (x.saturating_add(offset.0), y.saturating_add(offset.1))
 }
 
 #[cfg(test)]
@@ -1630,6 +1702,40 @@ mod tests {
         assert_eq!(
             win32_region_rect_bounds(WindowRegionRect::new(i32::MAX, i32::MAX, 1, 1)),
             Some((i32::MAX, i32::MAX, i32::MAX, i32::MAX))
+        );
+    }
+
+    #[test]
+    fn client_to_window_region_offset_translates_rect_and_polygon_points() {
+        use crate::window::WindowRegionRect;
+
+        // 模拟无边框/最大化状态下 8px 非客户区边框（窗口外框位于 (-8, -8)，客户区原点位于 (0, 0)）。
+        let offset = client_to_window_region_offset(-8, -8, 0, 0);
+        assert_eq!(offset, (8, 8));
+
+        assert_eq!(
+            translate_region_rect_bounds(WindowRegionRect::new(0, 0, 1920, 1080), offset),
+            Some((8, 8, 1928, 1088))
+        );
+        assert_eq!(
+            translate_region_rect_bounds(WindowRegionRect::new(100, 50, 0, 40), offset),
+            None
+        );
+        assert_eq!(translate_region_point(12, 34, offset), (20, 42));
+
+        // 负坐标副屏与 7px 细边框场景。
+        let secondary_offset = client_to_window_region_offset(-1927, 93, -1920, 100);
+        assert_eq!(secondary_offset, (7, 7));
+        assert_eq!(
+            translate_region_rect_bounds(WindowRegionRect::new(10, 20, 300, 200), secondary_offset),
+            Some((17, 27, 317, 227))
+        );
+
+        // 零偏移与饱和保护。
+        assert_eq!(client_to_window_region_offset(100, 200, 100, 200), (0, 0));
+        assert_eq!(
+            translate_region_point(i32::MAX - 2, i32::MIN + 2, (8, -8)),
+            (i32::MAX, i32::MIN)
         );
     }
 }

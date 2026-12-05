@@ -25,12 +25,12 @@ use unbound_gpu::surface::{Surface, Swapchain};
 use unbound_gpu::swapchain::CompositeAlphaMode;
 use unbound_gpu::{ManagedExternalTextureDesc, Renderer};
 use unbound_input::PointerButton;
-use unbound_platform::win32_frame::FrameHitMetrics;
+use unbound_platform::win32_frame::{FrameHitMetrics, WindowBackdropMaterial};
 use unbound_platform::window::{Modifiers, MouseButton, PlatformKey, PlatformState, SurfaceAlpha};
 use unbound_platform::{FramePacer, NativeWindow};
 use unbound_widgets::ContextKey;
 
-use crate::appearance::{AppearanceCaps, AppearanceDiff, WindowAppearance};
+use crate::appearance::{AppearanceCaps, AppearanceDiff, AppearanceIntent, WindowAppearance};
 use crate::theme_driver::ThemeTransitionDriver;
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, ExternalTextureHandle, ExternalTextureOp,
@@ -1013,10 +1013,12 @@ pub(crate) fn register_all_viewport_passes<A: Application>(
     }
 }
 
-/// 窗口外观同步宿主上下文（收拢外观账本、渲染器、边框指标与任务栏图标状态）。
+/// 窗口外观同步宿主上下文（收拢外观账本、渲染器、表面合成模式、边框指标与任务栏图标状态）。
 pub(crate) struct WindowAppearanceHost<'a> {
     pub(crate) appearance: &'a mut WindowAppearance,
     pub(crate) renderer: &'a mut Option<Renderer>,
+    pub(crate) surface_alpha: &'a mut SurfaceAlpha,
+    pub(crate) swapchain_dirty: &'a mut bool,
     pub(crate) frame_metrics: Option<&'a FrameHitMetrics>,
     pub(crate) app_icon: &'a crate::icon::AppIcon,
     pub(crate) applied_icon_dark: &'a mut Option<bool>,
@@ -1038,6 +1040,19 @@ impl WindowAppearanceHost<'_> {
         theme_driver: &ThemeTransitionDriver,
         window: &NativeWindow,
     ) {
+        // 运行期从不透明窗口动态切入 Transparent/Mica/Tabbed/Acrylic 时，
+        // 自动升格表面合成模式为 PreMultiplied 并触发一次交换链重建。
+        let intent = runtime.backdrop_intent();
+        let needs_premultiplied = matches!(
+            intent,
+            AppearanceIntent::Material(Some(material))
+                if material != WindowBackdropMaterial::None
+        ) || matches!(intent, AppearanceIntent::AccentTint(_));
+        if needs_premultiplied && *self.surface_alpha != SurfaceAlpha::PreMultiplied {
+            *self.surface_alpha = SurfaceAlpha::PreMultiplied;
+            *self.swapchain_dirty = true;
+            window.request_redraw();
+        }
         let caps = AppearanceCaps::new(
             unbound_platform::windows_build(),
             runtime.premultiplied_surface(),
@@ -1046,9 +1061,7 @@ impl WindowAppearanceHost<'_> {
         // 修订后 ADR 0034：原生后景在 t = 0 即刻同步目标深浅模式，与系统 Mica 渐变同步起跑。
         let theme = theme_driver.effective_backdrop_theme();
         self.appearance.set_host_clear_alpha(runtime.clear_alpha());
-        let diff = self
-            .appearance
-            .set_intent(runtime.backdrop_intent(), caps, theme);
+        let diff = self.appearance.set_intent(intent, caps, theme);
         self.apply_appearance_diff(window, diff);
         let is_dark = theme == ThemeKind::Dark;
         if *self.applied_icon_dark != Some(is_dark) {

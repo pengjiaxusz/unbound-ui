@@ -708,3 +708,52 @@ fn apply_appearance_diff_to_platform_safe_with_null_hwnd() {
     };
     apply_appearance_diff_to_platform(&diff_off, 0, None);
 }
+
+#[test]
+fn transparent_backdrop_switches_cleanly_with_mica_tabbed_and_none() {
+    let mut appearance = WindowAppearance::new();
+
+    let d1 = appearance.set(
+        Some(WindowBackdropMaterial::Transparent),
+        CAPS_WIN11_NATIVE_OK,
+        ThemeKind::Dark,
+    );
+    assert_eq!(
+        d1.channel,
+        Some(BackdropChannel::Dwm(WindowBackdropMaterial::Transparent))
+    );
+    assert_eq!(d1.clear_alpha, Some(0.0));
+    assert_eq!(d1.lock_mica, None);
+
+    let d2 = appearance.set(
+        Some(WindowBackdropMaterial::Tabbed),
+        CAPS_WIN11_NATIVE_OK,
+        ThemeKind::Dark,
+    );
+    assert_eq!(
+        d2.channel,
+        Some(BackdropChannel::Dwm(WindowBackdropMaterial::Tabbed))
+    );
+    assert_eq!(d2.clear_alpha, None);
+    assert_eq!(d2.lock_mica, Some(true));
+
+    let d3 = appearance.set(
+        Some(WindowBackdropMaterial::Transparent),
+        CAPS_WIN11_NATIVE_OK,
+        ThemeKind::Dark,
+    );
+    assert_eq!(
+        d3.channel,
+        Some(BackdropChannel::Dwm(WindowBackdropMaterial::Transparent))
+    );
+    assert_eq!(d3.clear_alpha, None);
+    assert_eq!(d3.lock_mica, Some(false));
+
+    let d4 = appearance.set(
+        Some(WindowBackdropMaterial::None),
+        CAPS_WIN11_NATIVE_OK,
+        ThemeKind::Dark,
+    );
+    assert_eq!(d4.channel, Some(BackdropChannel::Off));
+    assert_eq!(d4.clear_alpha, Some(1.0));
+}

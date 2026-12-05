@@ -4950,6 +4950,7 @@ impl<'a> ViewBuilder<'a> {
             || (desc.border_width > 0.0 && border_color.is_visible())
             || desc.shadow_blur > 0.0;
         let is_interactive = desc.has(NodeFlags::INTERACTIVE);
+        let pointer_through = desc.has(NodeFlags::POINTER_THROUGH);
         let next_z_base = if desc.z_index >= PORTAL_Z_BASE {
             u16::try_from(desc.z_index)
                 .unwrap_or(u16::MAX)
@@ -4971,7 +4972,14 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         let declared_cursor = cursor_kind_from_node_icon(desc.resolved_cursor_icon());
-        if (is_interactive || declared_cursor.is_some()) && effective_key != 0 {
+        let hit_scrim = has_surface
+            && !is_interactive
+            && !pointer_through
+            && i32::from(next_z_base) >= PORTAL_Z_BASE
+            && fill_color == unbound_abi::FillColor::Token(unbound_theme::Token::SCRIM.raw());
+        let emits_interactive_hit =
+            (is_interactive || declared_cursor.is_some()) && effective_key != 0;
+        if emits_interactive_hit {
             let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
             let hit_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
@@ -4983,13 +4991,33 @@ impl<'a> ViewBuilder<'a> {
                 },
                 z_base: next_z_base,
             });
+        } else if has_surface && !pointer_through && !hit_scrim && desc.opacity > 0.0 {
+            // 具备可见背景表面的容器默认注册不透明命中拦截（保持默认光标），
+            // 防止浮层/菜单/面板/卡片漏加 `NodeFlags::INTERACTIVE` 时指针穿透到底层舞台；
+            // 纯透明无填充的布局包装容器（`!has_surface`）与显式标注 `NodeFlags::POINTER_THROUGH` 的容器不拦截指针。
+            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+            let hit_z = next_z_base.saturating_add(depth_z);
+            let barrier_key = if effective_key != 0 {
+                effective_key
+            } else {
+                mix_key(
+                    0x5355_5246_4143_4542,
+                    (u64::from(self.depth) << 32) | (self.pending.len() as u64 + 1),
+                )
+            };
+            self.pending.push(PendingWidget {
+                key: barrier_key,
+                node,
+                spec: WidgetSpec::InteractiveHit {
+                    z: hit_z,
+                    cursor: CursorKind::Default,
+                },
+                z_base: next_z_base,
+            });
         }
         if has_surface {
             let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
             let surface_z = next_z_base.saturating_add(depth_z);
-            let hit_scrim = !is_interactive
-                && i32::from(next_z_base) >= PORTAL_Z_BASE
-                && fill_color == unbound_abi::FillColor::Token(unbound_theme::Token::SCRIM.raw());
             self.pending.push(PendingWidget {
                 key: effective_key
                     .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -9646,7 +9674,15 @@ pub struct AppRuntime<A: Application> {
     scrollbar_press_consumed: bool,
     /// 抑制紧随滚动条按压释放后的孤儿 `Click` 事件，防止误触滚动条下方控件。
     suppress_scrollbar_click: bool,
+    /// 抑制紧随滚动条按压/释放后的孤儿 `DoubleClick` 事件，防止误触滚动条下方控件。
+    suppress_scrollbar_double_click: bool,
+    /// 抑制紧随已消费菜单/弹层或失配点击后的孤儿 `DoubleClick` 事件。
+    suppress_next_double_click: bool,
     last_pointer_down_stopped: bool,
+    /// 最近一次 `PointerDown` 触发 `Propagation::Stop`（含内置控件消费）的节点键。
+    last_pointer_down_stopped_node: Option<u64>,
+    /// 最近一次 `Click` 触发 `Propagation::Stop`（含内置控件消费）的节点键。
+    last_click_consumed_target: Option<u64>,
     last_pointer_down_target: Option<u64>,
     /// 当前正在拖拽的分割面板控件键（在 `PointerDown` 命中分隔条或子热区时建立，避免 `Drag` 不冒泡导致丢失）。
     active_split_drag: Option<u64>,
@@ -9811,7 +9847,11 @@ impl<A: Application> AppRuntime<A> {
             suppress_pointer_up_button: None,
             scrollbar_press_consumed: false,
             suppress_scrollbar_click: false,
+            suppress_scrollbar_double_click: false,
+            suppress_next_double_click: false,
             last_pointer_down_stopped: false,
+            last_pointer_down_stopped_node: None,
+            last_click_consumed_target: None,
             last_pointer_down_target: None,
             active_split_drag: None,
             suppress_context_menu_on_up: false,
@@ -13332,6 +13372,7 @@ impl<A: Application> AppRuntime<A> {
         let synced_cursor = self.router.cursor();
         self.ctx.cursor = synced_cursor;
         self.last_pointer_down_stopped = false;
+        self.last_pointer_down_stopped_node = None;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
         if self.ctx.cursor != synced_cursor {
             self.app_cursor_override = Some(self.ctx.cursor);
@@ -13559,9 +13600,28 @@ impl<A: Application> AppRuntime<A> {
                 || self.router.regions().iter().any(|r| {
                     r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
                 });
+        // 若指针命中的顶层子树已声明指针冒泡边界（`STOP_POINTER_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
+        // 位于该边界之外的底层舞台滚动区不得抢夺滚轮。
+        let top_hit_path = self
+            .router
+            .pick(pos)
+            .map(|hit| hit.node)
+            .filter(|top| self.resolves_to_world_node(*top))
+            .map(|top| self.ancestors_of(top));
+        let top_hit_blocked_by_boundary = top_hit_path
+            .as_ref()
+            .and_then(|path| path.last())
+            .is_some_and(|boundary| self.is_key_bubble_boundary(*boundary));
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
         for area in self.scroll_areas.iter().rev().cloned() {
+            if top_hit_blocked_by_boundary
+                && top_hit_path
+                    .as_ref()
+                    .is_some_and(|path| !path.contains(&area.id))
+            {
+                continue;
+            }
             let in_portal = area.layer == unbound_input::PORTAL_LAYER
                 || self.node_keys.get(&area.id).copied().is_some_and(|id| {
                     let mut cur = id;
@@ -13636,12 +13696,16 @@ impl<A: Application> AppRuntime<A> {
         let path: Vec<u64> = match hit_nodes.first().copied() {
             Some(top) if self.resolves_to_world_node(top) => {
                 let mut path = self.ancestors_of(top);
-                // 逻辑父链优先；命中栈里未挂进世界树的「裸区域」按空间栈回退补入，
-                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃。已能解析到世界树的
-                // 节点不回退，否则浮层边界截断后背景控件又会渗透进来，破坏模态隔离。
-                for node in hit_nodes.iter().skip(1) {
-                    if !path.contains(node) && !self.resolves_to_world_node(*node) {
-                        path.push(*node);
+                // 逻辑父链优先；仅当未命中指针冒泡边界时，才把空间栈里未挂进世界树的「裸区域」回退补入，
+                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃，同时防止滚轮穿透 `STOP_POINTER_BUBBLE` / 浮层边界。
+                let hit_boundary = path
+                    .last()
+                    .is_some_and(|boundary| self.is_key_bubble_boundary(*boundary));
+                if !hit_boundary {
+                    for node in hit_nodes.iter().skip(1) {
+                        if !path.contains(node) && !self.resolves_to_world_node(*node) {
+                            path.push(*node);
+                        }
                     }
                 }
                 path
@@ -19357,9 +19421,13 @@ impl<A: Application> AppRuntime<A> {
                 if button == PointerButton::Left {
                     self.scrollbar_press_consumed = false;
                     self.suppress_scrollbar_click = false;
+                    self.suppress_scrollbar_double_click = false;
+                    self.suppress_next_double_click = false;
+                    self.last_click_consumed_target = None;
                     if self.current_modifiers.shift && self.try_jump_scrollbar_track(position) {
                         self.scrollbar_press_consumed = true;
                         self.suppress_scrollbar_click = true;
+                        self.suppress_scrollbar_double_click = true;
                         self.last_pointer_down_target = None;
                         self.active_split_drag = None;
                         self.last_pointer_down_path.clear();
@@ -19429,6 +19497,7 @@ impl<A: Application> AppRuntime<A> {
                                 self.scroll_persistence.cancel_on_user_interrupt(area.id);
                                 self.scrollbar_press_consumed = true;
                                 self.suppress_scrollbar_click = true;
+                                self.suppress_scrollbar_double_click = true;
                                 self.last_pointer_down_target = None;
                                 self.active_split_drag = None;
                                 self.last_pointer_down_path.clear();
@@ -19454,14 +19523,19 @@ impl<A: Application> AppRuntime<A> {
                 self.last_pointer_down_target = target;
                 self.last_pointer_down_path = down_path;
                 let flags = match target {
-                    Some(node) => self.dispatch_bubbling("PointerDown", node, |ancestor| {
-                        AppEvent::PointerDown {
-                            pos: position,
-                            target: Some(ancestor),
-                            button,
-                            click_count,
-                        }
-                    }),
+                    Some(node) => {
+                        let (dirty, stopped_at) =
+                            self.dispatch_bubbling_inner("PointerDown", node, |ancestor| {
+                                AppEvent::PointerDown {
+                                    pos: position,
+                                    target: Some(ancestor),
+                                    button,
+                                    click_count,
+                                }
+                            });
+                        self.last_pointer_down_stopped_node = stopped_at;
+                        dirty
+                    }
                     None => self.dispatch(AppEvent::PointerDown {
                         pos: position,
                         target: None,
@@ -19559,6 +19633,7 @@ impl<A: Application> AppRuntime<A> {
                     let press_consumed = core::mem::take(&mut self.scrollbar_press_consumed);
                     if scroll_released || press_consumed {
                         self.suppress_scrollbar_click = true;
+                        self.suppress_scrollbar_double_click = true;
                         self.last_pointer_down_target = None;
                         self.active_split_drag = None;
                         self.last_pointer_down_path.clear();
@@ -19642,6 +19717,7 @@ impl<A: Application> AppRuntime<A> {
                 count,
             } => {
                 if core::mem::take(&mut self.suppress_scrollbar_click) {
+                    self.suppress_scrollbar_double_click = true;
                     self.last_pointer_down_target = None;
                     self.last_pointer_down_path.clear();
                     return DirtyFlags::NONE;
@@ -19652,6 +19728,7 @@ impl<A: Application> AppRuntime<A> {
                 self.last_pointer_down_target = None;
                 self.last_pointer_down_path.clear();
                 if !down_matches {
+                    self.suppress_next_double_click = true;
                     return DirtyFlags::NONE;
                 }
                 if let Some((tabs_key, sub_hit)) = self.resolve_tab_sub_hit(target) {
@@ -19676,6 +19753,7 @@ impl<A: Application> AppRuntime<A> {
                 if let Some((menu_owner_key, item_path, has_submenu, keep_open)) =
                     self.resolve_context_menu_item_path(target)
                 {
+                    self.suppress_next_double_click = true;
                     if item_path.len() == 1 {
                         let inspect_origin = self.active_context_menus.iter().rev().find_map(|m| {
                             if m.owner_key == menu_owner_key
@@ -19749,17 +19827,43 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }));
                 }
-                self.dispatch_bubbling("Click", target, |ancestor| AppEvent::Click {
-                    node: ancestor,
-                    pos: position,
-                    count,
-                })
+                let (dirty, stopped_at) =
+                    self.dispatch_bubbling_inner("Click", target, |ancestor| AppEvent::Click {
+                        node: ancestor,
+                        pos: position,
+                        count,
+                    });
+                self.last_click_consumed_target = stopped_at;
+                dirty
             }
             PointerEvent::DoubleClick { target, position } => {
-                self.dispatch_bubbling("DoubleClick", target, |ancestor| AppEvent::DoubleClick {
-                    node: ancestor,
-                    pos: position,
+                let suppressed = core::mem::take(&mut self.suppress_scrollbar_double_click)
+                    || core::mem::take(&mut self.suppress_next_double_click);
+                if suppressed
+                    || self.is_scrollbar_target(target)
+                    || self.is_context_menu_target(target)
+                    || self.is_select_popup_target(target)
+                {
+                    return DirtyFlags::NONE;
+                }
+                let mut path = self.ancestors_of(target);
+                if let Some(stopper) = self
+                    .last_click_consumed_target
+                    .or(self.last_pointer_down_stopped_node)
+                {
+                    if let Some(pos) = path.iter().position(|&node| node == stopper) {
+                        path.truncate(pos + 1);
+                    } else {
+                        return DirtyFlags::NONE;
+                    }
+                }
+                self.dispatch_bubbling_with_path("DoubleClick", target, path, |ancestor| {
+                    AppEvent::DoubleClick {
+                        node: ancestor,
+                        pos: position,
+                    }
                 })
+                .0
             }
             PointerEvent::CaptureLost { target } => {
                 let flags = self.cleanup_internal_pointer_drags();
@@ -19773,6 +19877,10 @@ impl<A: Application> AppRuntime<A> {
     fn cleanup_internal_pointer_drags(&mut self) -> DirtyFlags {
         self.scrollbar_press_consumed = false;
         self.suppress_scrollbar_click = false;
+        self.suppress_scrollbar_double_click = false;
+        self.suppress_next_double_click = false;
+        self.last_pointer_down_stopped_node = None;
+        self.last_click_consumed_target = None;
         self.last_pointer_down_target = None;
         self.last_pointer_down_path.clear();
         let _ = self.cancel_marquee_select();
@@ -19865,20 +19973,96 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
-    /// 判断节点是否构成 Portal / 浮层边界，防止事件继续穿透至背景页面。
-    ///
-    /// 边界由 [`NodeFlags::PORTAL_ROOT`] 或浮层管理器显式声明；`z_index` 只管绘制深度，
-    /// 不再参与判定——否则任何为了盖住兄弟节点而抬高 `z_index` 的普通容器都会提前截断冒泡。
-    fn is_portal_boundary(&self, key: u64, id: NodeId) -> bool {
-        if self.overlays.stack().contains(key) {
-            return true;
-        }
-        self.world
-            .get(id)
-            .is_some_and(|data| data.desc.has(NodeFlags::PORTAL_ROOT))
+    /// 判断节点键是否属于当前活跃上下文菜单的归属根或级联面板边界。
+    fn is_active_context_menu_boundary(&self, key: u64) -> bool {
+        self.active_context_menus.iter().any(|menu| {
+            menu.owner_key == key || menu.levels.iter().any(|level| level.panel_key == key)
+        })
     }
 
-    /// 沿 `UiWorld` 逻辑父链由内向外收集 `[target, owner?, parent, ...]`，遇到浮层边界即截断。
+    /// 判断节点键是否属于当前活跃或刚关闭的 `Select` 弹层边界。
+    fn is_active_select_popup_boundary(&self, key: u64) -> bool {
+        self.dismissed_select_popups.contains(&key)
+            || self
+                .active_select_popups
+                .iter()
+                .any(|popup| select_popup_key(popup.select_key) == key)
+    }
+
+    /// 判断目标节点键是否为活跃滚动条的滑块或轨道热区。
+    fn is_scrollbar_target(&self, target: u64) -> bool {
+        self.scroll_areas.iter().any(|area| {
+            target
+                == unbound_widgets::scrollbar_thumb_node(
+                    area.id,
+                    unbound_widgets::ScrollbarAxis::Vertical,
+                )
+                || target
+                    == unbound_widgets::scrollbar_track_node(
+                        area.id,
+                        unbound_widgets::ScrollbarAxis::Vertical,
+                    )
+                || target
+                    == unbound_widgets::scrollbar_thumb_node(
+                        area.id,
+                        unbound_widgets::ScrollbarAxis::Horizontal,
+                    )
+                || target
+                    == unbound_widgets::scrollbar_track_node(
+                        area.id,
+                        unbound_widgets::ScrollbarAxis::Horizontal,
+                    )
+        })
+    }
+
+    /// 判断目标节点键是否命中活跃上下文菜单项或菜单面板。
+    fn is_context_menu_target(&self, target: u64) -> bool {
+        self.resolve_context_menu_item_path(target).is_some()
+            || self.is_active_context_menu_boundary(target)
+    }
+
+    /// 判断目标节点键是否命中活跃或刚关闭的 `Select` 弹层或选项节点。
+    fn is_select_popup_target(&self, target: u64) -> bool {
+        self.is_active_select_popup_boundary(target)
+            || self
+                .active_select_popups
+                .iter()
+                .any(|popup| popup.option_keys.contains(&target))
+    }
+
+    /// 判断节点是否构成指针/浮层冒泡边界，防止事件继续穿透至底层祖先。
+    ///
+    /// 边界由 [`NodeFlags::PORTAL_ROOT`]、[`NodeFlags::STOP_POINTER_BUBBLE`]、浮层管理器、
+    /// 活跃上下文菜单与 `Select` 弹层显式声明；`z_index` 只管绘制深度，不再参与判定。
+    fn is_portal_boundary(&self, key: u64, id: NodeId) -> bool {
+        if self.overlays.stack().contains(key)
+            || self.is_active_context_menu_boundary(key)
+            || self.is_active_select_popup_boundary(key)
+        {
+            return true;
+        }
+        self.world.get(id).is_some_and(|data| {
+            data.desc.has(NodeFlags::PORTAL_ROOT) || data.desc.has(NodeFlags::STOP_POINTER_BUBBLE)
+        })
+    }
+
+    /// 按节点键查询其是否构成指针/浮层冒泡边界。
+    fn is_key_bubble_boundary(&self, key: u64) -> bool {
+        if self.overlays.stack().contains(key)
+            || self.is_active_context_menu_boundary(key)
+            || self.is_active_select_popup_boundary(key)
+        {
+            return true;
+        }
+        let id = self
+            .node_keys
+            .get(&key)
+            .copied()
+            .or_else(|| self.world.find_key(key));
+        id.is_some_and(|nid| self.is_portal_boundary(key, nid))
+    }
+
+    /// 沿 `UiWorld` 逻辑父链由内向外收集 `[target, owner?, parent, ...]`，遇到浮层或指针冒泡边界即截断。
     ///
     /// 多部件控件的 `sub_hits` 使用 `node ^ (1 << 63)` 一类合成键，本身不在世界树中；
     /// 先借助命中归属表把它接到所属控件节点，否则这类子部件永远收不到冒泡。
@@ -19898,7 +20082,9 @@ impl<A: Application> AppRuntime<A> {
         if let Some(owner) = owner_key.filter(|k| *k != start_key && !path.contains(k)) {
             path.push(owner);
         }
-        if self.is_portal_boundary(start_key, curr_id) {
+        if self.is_portal_boundary(start_key, curr_id)
+            || owner_key.is_some_and(|owner| self.is_portal_boundary(owner, curr_id))
+        {
             return path;
         }
         let mut seen = FxHashSet::default();
@@ -19934,12 +20120,33 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         kind: &'static str,
         target: u64,
-        mut make_event: impl FnMut(u64) -> AppEvent,
+        make_event: impl FnMut(u64) -> AppEvent,
     ) -> DirtyFlags {
+        self.dispatch_bubbling_inner(kind, target, make_event).0
+    }
+
+    /// 沿逻辑父链派发离散事件，同时返回触发 [`Propagation::Stop`] 的消费节点键。
+    fn dispatch_bubbling_inner(
+        &mut self,
+        kind: &'static str,
+        target: u64,
+        make_event: impl FnMut(u64) -> AppEvent,
+    ) -> (DirtyFlags, Option<u64>) {
         let path = self.ancestors_of(target);
+        self.dispatch_bubbling_with_path(kind, target, path, make_event)
+    }
+
+    /// 按显式冒泡路径派发离散事件，返回 `(脏标志, 触发 Stop 的节点键)`。
+    fn dispatch_bubbling_with_path(
+        &mut self,
+        kind: &'static str,
+        target: u64,
+        path: Vec<u64>,
+        mut make_event: impl FnMut(u64) -> AppEvent,
+    ) -> (DirtyFlags, Option<u64>) {
         let mut trace = BubbleTrace::new(kind, self.inspector.enabled());
         let mut flags = DirtyFlags::NONE;
-        let mut stopped = false;
+        let mut stopped_at: Option<u64> = None;
         let mut hit_title_bar: Option<u64> = None;
         for node in path {
             trace.visit(node);
@@ -19951,13 +20158,13 @@ impl<A: Application> AppRuntime<A> {
             flags = flags.merge(outcome.dirty);
             if outcome.propagation == Propagation::Stop {
                 trace.stop(node);
-                stopped = true;
+                stopped_at = Some(node);
                 self.last_pointer_down_stopped = true;
                 break;
             }
         }
         self.ctx.event_target = None;
-        if !stopped {
+        if stopped_at.is_none() {
             if let Some(tb_root) = hit_title_bar {
                 if let Some(binding) = self.title_bar_bindings.get(&tb_root).copied() {
                     match make_event(tb_root) {
@@ -19987,7 +20194,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         trace.finish(&mut self.inspector);
-        flags
+        (flags, stopped_at)
     }
 
     fn sync_form_binding(&mut self, key: u64) -> bool {
@@ -27444,6 +27651,253 @@ mod tests {
         assert!(
             !canvas_drag_starts[0].1,
             "is_widget_consumed() must be false when dragging non-widget container"
+        );
+    }
+
+    #[test]
+    fn visible_surface_blocks_pointer_while_transparent_and_pointer_through_pass_through() {
+        const STAGE_KEY: u64 = 75_901;
+        const SURFACE_PANEL_KEY: u64 = 75_902;
+        const THROUGH_PANEL_KEY: u64 = 75_903;
+        const LAYOUT_WRAPPER_KEY: u64 = 75_904;
+
+        struct SurfaceHitApp {
+            clicked: Vec<u64>,
+        }
+
+        impl Application for SurfaceHitApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event {
+                    self.clicked.push(node);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    STAGE_KEY,
+                    RawNodeDesc::container()
+                        .size(600.0, 400.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |stage| {
+                        // 1. 有可见背景表面、未设 INTERACTIVE 且未设 POINTER_THROUGH：默认拦截指针。
+                        stage.container(
+                            SURFACE_PANEL_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(20.0, 20.0, 140.0, 100.0)
+                                .fill_rgba([32, 32, 36, 240])
+                                .stop_pointer_bubble(),
+                            |_| {},
+                        );
+                        // 2. 有可见背景表面、显式设 POINTER_THROUGH：允许指针穿透至底层舞台。
+                        stage.container(
+                            THROUGH_PANEL_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(200.0, 20.0, 140.0, 100.0)
+                                .fill_rgba([32, 32, 36, 180])
+                                .pointer_through(),
+                            |_| {},
+                        );
+                        // 3. 纯透明无填充布局包装容器：绝不拦截指针，点击穿透至底层舞台。
+                        stage.container(
+                            LAYOUT_WRAPPER_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(380.0, 20.0, 140.0, 100.0),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            SurfaceHitApp {
+                clicked: Vec::new(),
+            },
+            Vec2::new(600.0, 400.0),
+        );
+        let _ = rt.frame(0.016);
+
+        // 点击可见表面面板：命中面板且不穿透/不冒泡到底层舞台。
+        let on_surface = Vec2::new(60.0, 60.0);
+        assert_eq!(
+            rt.router.pick(on_surface).map(|h| h.node),
+            Some(SURFACE_PANEL_KEY)
+        );
+        let _ = rt.pointer_down(on_surface, PointerButton::Left);
+        let _ = rt.pointer_up(on_surface, PointerButton::Left);
+        assert_eq!(rt.app().clicked, vec![SURFACE_PANEL_KEY]);
+
+        // 点击 POINTER_THROUGH 面板：穿透直接命中底层舞台。
+        rt.app.clicked.clear();
+        let on_through = Vec2::new(240.0, 60.0);
+        assert_eq!(rt.router.pick(on_through).map(|h| h.node), Some(STAGE_KEY));
+        let _ = rt.pointer_down(on_through, PointerButton::Left);
+        let _ = rt.pointer_up(on_through, PointerButton::Left);
+        assert_eq!(rt.app().clicked, vec![STAGE_KEY]);
+
+        // 点击纯透明无填充包装容器：穿透直接命中底层舞台。
+        rt.app.clicked.clear();
+        let on_wrapper = Vec2::new(420.0, 60.0);
+        assert_eq!(rt.router.pick(on_wrapper).map(|h| h.node), Some(STAGE_KEY));
+        let _ = rt.pointer_down(on_wrapper, PointerButton::Left);
+        let _ = rt.pointer_up(on_wrapper, PointerButton::Left);
+        assert_eq!(rt.app().clicked, vec![STAGE_KEY]);
+    }
+
+    #[test]
+    fn stop_pointer_bubble_cuts_off_click_double_click_and_wheel_before_stage() {
+        const STAGE_KEY: u64 = 75_911;
+        const TOOLBAR_KEY: u64 = 75_912;
+        const TOOL_BTN_KEY: u64 = 75_913;
+
+        struct BubbleBarrierApp {
+            downs: Vec<u64>,
+            clicks: Vec<u64>,
+            double_clicks: Vec<u64>,
+            wheels: Vec<u64>,
+        }
+
+        impl Application for BubbleBarrierApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                match event {
+                    AppEvent::PointerDown {
+                        target: Some(node), ..
+                    } => self.downs.push(node),
+                    AppEvent::Click { node, .. } => self.clicks.push(node),
+                    AppEvent::DoubleClick { node, .. } => self.double_clicks.push(node),
+                    AppEvent::Wheel {
+                        target: Some(node), ..
+                    } => self.wheels.push(node),
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    STAGE_KEY,
+                    RawNodeDesc::container()
+                        .size(600.0, 400.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |stage| {
+                        stage.container(
+                            TOOLBAR_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(40.0, 40.0, 200.0, 60.0)
+                                .fill_rgba([40, 40, 44, 255])
+                                .stop_pointer_bubble(),
+                            |bar| {
+                                bar.container(
+                                    TOOL_BTN_KEY,
+                                    RawNodeDesc::container()
+                                        .size(80.0, 40.0)
+                                        .flags(NodeFlags::INTERACTIVE),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            BubbleBarrierApp {
+                downs: Vec::new(),
+                clicks: Vec::new(),
+                double_clicks: Vec::new(),
+                wheels: Vec::new(),
+            },
+            Vec2::new(600.0, 400.0),
+        );
+        let _ = rt.frame(0.016);
+
+        let pt = Vec2::new(70.0, 55.0);
+        // 连续两次点击触发 DoubleClick。
+        let _ = rt.pointer_down(pt, PointerButton::Left);
+        let _ = rt.pointer_up(pt, PointerButton::Left);
+        let _ = rt.frame(0.05);
+        let _ = rt.pointer_down(pt, PointerButton::Left);
+        let _ = rt.pointer_up(pt, PointerButton::Left);
+        let _ = rt.wheel(pt, Vec2::new(0.0, -1.0));
+
+        assert!(!rt.app().downs.contains(&STAGE_KEY));
+        assert!(!rt.app().clicks.contains(&STAGE_KEY));
+        assert!(!rt.app().double_clicks.contains(&STAGE_KEY));
+        assert!(!rt.app().wheels.contains(&STAGE_KEY));
+        assert!(rt.app().double_clicks.contains(&TOOL_BTN_KEY));
+        assert!(rt.app().double_clicks.contains(&TOOLBAR_KEY));
+    }
+
+    #[test]
+    fn double_click_guard_stops_bubbling_when_click_or_down_was_consumed() {
+        const STAGE_KEY: u64 = 75_921;
+        const CHILD_STOP_KEY: u64 = 75_922;
+
+        struct DoubleClickGuardApp {
+            double_clicks: Vec<u64>,
+        }
+
+        impl Application for DoubleClickGuardApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                match event {
+                    AppEvent::Click { node, .. } if node == CHILD_STOP_KEY => {
+                        return EventOutcome::new(DirtyFlags::NONE).stop();
+                    }
+                    AppEvent::DoubleClick { node, .. } => {
+                        self.double_clicks.push(node);
+                    }
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    STAGE_KEY,
+                    RawNodeDesc::container()
+                        .size(600.0, 400.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |stage| {
+                        stage.container(
+                            CHILD_STOP_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(30.0, 30.0, 120.0, 60.0)
+                                .flags(NodeFlags::INTERACTIVE),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            DoubleClickGuardApp {
+                double_clicks: Vec::new(),
+            },
+            Vec2::new(600.0, 400.0),
+        );
+        let _ = rt.frame(0.016);
+
+        let pt = Vec2::new(60.0, 50.0);
+        let _ = rt.pointer_down(pt, PointerButton::Left);
+        let _ = rt.pointer_up(pt, PointerButton::Left);
+        let _ = rt.frame(0.05);
+        let _ = rt.pointer_down(pt, PointerButton::Left);
+        let _ = rt.pointer_up(pt, PointerButton::Left);
+
+        assert!(
+            !rt.app().double_clicks.contains(&STAGE_KEY),
+            "DoubleClick must not bubble to ancestor stage after child consumed Click with Propagation::Stop"
         );
     }
 }
