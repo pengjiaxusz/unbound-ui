@@ -38,6 +38,7 @@ fn main() {
         "drag_hud",
         "draw_list",
         "ergonomics",
+        "icon_renderer",
         "inventory",
         "marquee",
         "primitive",
