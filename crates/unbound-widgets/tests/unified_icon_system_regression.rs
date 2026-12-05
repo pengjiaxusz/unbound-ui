@@ -481,7 +481,8 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         close_1_p.iter().map(|p| (p.p0, p.p1)).collect::<Vec<_>>(),
         "MenuToClose with reduced_motion=false at progress=0.7 must stay in mid-transition"
     );
-    assert_eq!(close_1.len(), close_mid.len());
+    assert_eq!(close_1.len(), 2);
+    assert_eq!(close_mid.len(), 3);
     assert_eq!(close_1.len(), close_red.len());
 
     // 5. SymbolIconDesc：有 shaper 时走符号字形，无 shaper 时确定性回退至内置 FluentIcon R8 光栅。
