@@ -111,6 +111,7 @@ pub mod tray;
 pub mod tray_menu_host;
 pub mod video;
 pub mod window_content_overlay;
+mod window_host_core;
 pub mod window_runner;
 pub mod workspace_delegate;
 pub mod workspace_drag;
