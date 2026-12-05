@@ -1,0 +1,1389 @@
+//! 单窗口运行器（[`crate::window_runner::WindowedRunner`]）与多窗口协调器
+//! （[`crate::multi_window::WindowContext`]）共享的宿主核心逻辑。
+//!
+//! 本模块按三层职责收敛两套窗口宿主原本镜像维护的平台、GPU 与生命周期代码：
+//!
+//! 1. **无状态平台辅助与输入转译**：唤醒桥接、表面合成 alpha 解析、按键/指针/修饰键映射、
+//!    实例扩展派生与系统 DPI 同步；
+//! 2. **每窗 GPU 资源同步 Ops 管线与 Vulkan 销毁**（[`WindowGpuOpsContext`]）：外部纹理、
+//!    视频表面、零拷贝模糊、3D 视口同步、BC7/瓦片图集与按策略分流的窗口级资源释放；
+//! 3. **3D 视口工厂、外观同步与节流/延迟复显状态机**：视口通道注册、外观账本应用与
+//!    最小化/可见性/遮挡/延迟复显流转。
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use unbound_asset::{
+    AssetId, AtlasPageId, BC7_ATLAS_PAGE_SIZE, CompressedTexturePayload,
+    decode_bc7_to_rgba8_fallback,
+};
+use unbound_gpu::debug::is_device_lost;
+use unbound_gpu::device::Gpu;
+use unbound_gpu::surface::{Surface, Swapchain};
+use unbound_gpu::swapchain::CompositeAlphaMode;
+use unbound_gpu::{ManagedExternalTextureDesc, Renderer};
+use unbound_input::PointerButton;
+use unbound_platform::backend::PlatformWindow;
+use unbound_platform::win32_frame::FrameHitMetrics;
+use unbound_platform::window::{Modifiers, MouseButton, PlatformKey, PlatformState, SurfaceAlpha};
+use unbound_platform::{FramePacer, NativeWindow};
+use unbound_widgets::ContextKey;
+
+use crate::appearance::{AppearanceCaps, AppearanceDiff, WindowAppearance};
+use crate::theme_driver::ThemeTransitionDriver;
+use crate::{
+    AppKey, AppRuntime, Application, Bc7GpuOp, ExternalTextureHandle, ExternalTextureOp,
+    Modifiers as AppModifiers, ThemeKind, TileAtlasOp, VideoSurfaceOp,
+};
+
+// ============================================================================
+// 第 1 层：无状态平台辅助与输入转译
+// ============================================================================
+
+/// 将平台后端唤醒闭包适配为运行时 [`crate::AppWaker`] 的桥接器。
+pub(crate) struct SignalWaker(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+impl core::fmt::Debug for SignalWaker {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SignalWaker")
+    }
+}
+
+impl crate::AppWaker for SignalWaker {
+    fn wake(&self) {
+        (self.0)();
+    }
+}
+
+/// 按表面能力解析交换链合成方式。
+///
+/// 请求预乘 alpha 但驱动不支持时回退为不透明：宁可窗口不透明，也不能让内容以
+/// 未定义的 alpha 语义参与合成。回退只影响观感（原生材质被内容盖住），不会让
+/// 窗口变成「透明却没有材质」的空壳。
+pub(crate) fn resolve_composite_alpha(
+    requested: SurfaceAlpha,
+    surface: &Surface,
+    gpu: &Gpu,
+) -> CompositeAlphaMode {
+    match requested {
+        SurfaceAlpha::Opaque => CompositeAlphaMode::Opaque,
+        SurfaceAlpha::PreMultiplied => {
+            if surface.supports_premultiplied_alpha(gpu).unwrap_or(false) {
+                CompositeAlphaMode::PreMultiplied
+            } else {
+                CompositeAlphaMode::Opaque
+            }
+        }
+    }
+}
+
+/// 将平台按键翻译为运行时的 [`AppKey`] 词汇表。
+pub(crate) fn translate_app_key(key: &PlatformKey) -> AppKey {
+    match key {
+        PlatformKey::Named(name) => match name.as_str() {
+            "Tab" => AppKey::Tab,
+            "Escape" => AppKey::Escape,
+            "Enter" => AppKey::Enter,
+            "Backspace" => AppKey::Backspace,
+            "Delete" => AppKey::Delete,
+            "ArrowLeft" => AppKey::Left,
+            "ArrowRight" => AppKey::Right,
+            "ArrowUp" => AppKey::Up,
+            "ArrowDown" => AppKey::Down,
+            "Home" => AppKey::Home,
+            "End" => AppKey::End,
+            "PageUp" => AppKey::PageUp,
+            "PageDown" => AppKey::PageDown,
+            "Insert" => AppKey::Insert,
+            "ContextMenu" => AppKey::ContextMenu,
+            "CapsLock" => AppKey::CapsLock,
+            "Copy" => AppKey::Copy,
+            "Cut" => AppKey::Cut,
+            "Paste" => AppKey::Paste,
+            "Undo" => AppKey::Undo,
+            "Redo" => AppKey::Redo,
+            " " | "Space" => AppKey::Space,
+            other => match other.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
+                Some(number) if other.len() > 1 && (1..=24).contains(&number) => AppKey::F(number),
+                _ => other
+                    .chars()
+                    .next()
+                    .map_or(AppKey::Character('\0'), AppKey::Character),
+            },
+        },
+        PlatformKey::Character(text) => text
+            .chars()
+            .next()
+            .map_or(AppKey::Character('\0'), AppKey::Character),
+        PlatformKey::Other(_) => AppKey::Character('\0'),
+    }
+}
+
+/// 将平台鼠标按键映射为运行时的 [`PointerButton`]。
+pub(crate) fn translate_pointer_button(button: MouseButton) -> Option<PointerButton> {
+    match button {
+        MouseButton::Left => Some(PointerButton::Left),
+        MouseButton::Right => Some(PointerButton::Right),
+        MouseButton::Middle => Some(PointerButton::Middle),
+        MouseButton::Back | MouseButton::Other(1) => Some(PointerButton::Back),
+        MouseButton::Forward | MouseButton::Other(2) => Some(PointerButton::Forward),
+        MouseButton::Other(_) => None,
+    }
+}
+
+/// 将平台修饰键位集合转换为运行时的 [`AppModifiers`]。
+pub(crate) fn translate_modifiers(m: Modifiers) -> AppModifiers {
+    AppModifiers {
+        shift: m.shift,
+        ctrl: m.control,
+        alt: m.alt,
+        meta: m.meta,
+    }
+}
+
+/// 派生窗口呈现所需的实例扩展。
+///
+/// 平台相关的一半（Windows 上是 `VK_KHR_win32_surface`，X11 上是
+/// `VK_KHR_xcb_surface` …）只能从窗口的*显示*句柄取得：缺少它时
+/// `vkCreateWin32SurfaceKHR` 会是无法解析的函数指针；缺少 `VK_KHR_surface`
+/// 则使 `VK_KHR_swapchain` 成为非法设备扩展
+/// （`VUID-vkCreateDevice-ppEnabledExtensionNames-01387`）。若把这一对硬编码，
+/// 运行器将只能在 Windows 工作，因此改为派生，与 `apps/showcase` 保持一致。
+pub(crate) fn window_instance_extensions(window: &NativeWindow) -> Result<Vec<String>, String> {
+    use raw_window_handle::HasDisplayHandle;
+
+    let handle = window
+        .display_handle()
+        .map_err(|error| format!("window has no native display handle: {error}"))?;
+    Ok(
+        unbound_gpu::surface_extensions::required_instance_extensions(handle.as_raw())
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// 将平台按键映射为自绘托盘菜单支持的 [`ContextKey`]。
+pub(crate) fn translate_tray_context_key(key: &PlatformKey) -> Option<ContextKey> {
+    match key {
+        PlatformKey::Named(name) => match name.as_str() {
+            "ArrowUp" => Some(ContextKey::Up),
+            "ArrowDown" => Some(ContextKey::Down),
+            "ArrowLeft" => Some(ContextKey::Left),
+            "ArrowRight" => Some(ContextKey::Right),
+            "Enter" => Some(ContextKey::Enter),
+            "Escape" => Some(ContextKey::Escape),
+            _ => None,
+        },
+        PlatformKey::Character(_) | PlatformKey::Other(_) => None,
+    }
+}
+
+/// 同步窗口当前系统 DPI 缩放因子（`os_scale`）。
+pub(crate) fn sync_os_scale(os_scale: &mut f32, window: &NativeWindow) -> f32 {
+    let raw = window.scale_factor() as f32;
+    if raw.is_finite() && raw > 0.0 {
+        *os_scale = raw.clamp(0.5, 4.0);
+    }
+    *os_scale
+}
+
+// ============================================================================
+// 第 2 层：每窗 GPU 资源同步 Ops 管线与 Vulkan 销毁
+// ============================================================================
+
+/// 已上传至当前渲染器的外部纹理句柄映射：`handle -> (slot, width, height, srgb, filter, address_mode)`。
+pub(crate) type ExternalGpuSlotMap = FxHashMap<
+    ExternalTextureHandle,
+    (
+        u32,
+        u32,
+        u32,
+        bool,
+        unbound_gpu::ExternalTextureFilter,
+        unbound_gpu::TextureAddressMode,
+    ),
+>;
+
+/// 窗口级 Vulkan 资源销毁时的设备同步与图集回收策略。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VulkanWaitStrategy {
+    /// 单窗口销毁路径：等待整个队列空闲后再销毁交换链与表面。
+    DeviceWaitIdle,
+    /// 多窗口共享设备销毁路径：仅等待本窗口在飞帧围栏退役并释放独立 `AtlasSet`，
+    /// 严禁调用全局 `vkDeviceWaitIdle` 阻塞共享 `VkDevice` 上的其他存活窗口。
+    PerWindowFenceAndFreeAtlases,
+}
+
+/// 每窗 GPU 资源同步上下文：借用单窗运行器或多窗上下文的资产与渲染状态以执行共享 Ops 管线。
+pub(crate) struct WindowGpuOpsContext<'a, A: Application> {
+    pub(crate) runtime: &'a mut AppRuntime<A>,
+    pub(crate) renderer: &'a mut Option<Renderer>,
+    pub(crate) external_gpu_slots: &'a mut ExternalGpuSlotMap,
+    pub(crate) blur_tracker: &'a mut unbound_gpu::TextureBlurSlotTracker,
+    pub(crate) bc7_fallback_pages: &'a mut FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
+    pub(crate) bc7_fallback_standalone: &'a mut FxHashMap<AssetId, u32>,
+}
+
+impl<A: Application> WindowGpuOpsContext<'_, A> {
+    /// 消费本帧外部 RGBA8 纹理上传、原地更新、采样器变更与释放操作。
+    ///
+    /// 返回 `true` 表示上传或更新过程中捕获到 `DeviceLost`，调用方应短路并触发设备恢复。
+    pub(crate) fn process_external_texture_ops(
+        &mut self,
+        ops: Vec<ExternalTextureOp>,
+        window: &NativeWindow,
+    ) -> bool {
+        if ops.is_empty() {
+            return false;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return false;
+        };
+        let mut needs_redraw = false;
+        for op in ops {
+            match op {
+                ExternalTextureOp::Upload {
+                    handle,
+                    width,
+                    height,
+                    srgb,
+                    filter,
+                    address_mode,
+                    rgba,
+                } => {
+                    let desc = ManagedExternalTextureDesc::new(width, height, srgb)
+                        .with_filter(filter)
+                        .with_address_mode(address_mode);
+                    match renderer.upload_external_rgba8(desc, &rgba) {
+                        Ok(slot) => {
+                            self.external_gpu_slots
+                                .insert(handle, (slot, width, height, srgb, filter, address_mode));
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Ok(slot));
+                            needs_redraw = true;
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "[unbound-app] Could not upload external texture {handle:?} ({width}x{height}): {error:?}"
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                ExternalTextureOp::Update {
+                    handle,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    let Some((slot, cur_w, cur_h, srgb, filter, address_mode)) =
+                        self.external_gpu_slots.get(&handle).copied()
+                    else {
+                        eprintln!(
+                            "[unbound-app] Skipping update for unbound external texture {handle:?}"
+                        );
+                        continue;
+                    };
+                    if cur_w == width && cur_h == height {
+                        if let Err(error) = renderer.update_external_rgba8(slot, &rgba) {
+                            eprintln!(
+                                "[unbound-app] Could not update external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
+                        }
+                    } else {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
+                        if let Err(error) = renderer.destroy_external_texture(slot) {
+                            eprintln!(
+                                "[unbound-app] Could not destroy resized external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                        }
+                        self.external_gpu_slots.remove(&handle);
+                        let desc = ManagedExternalTextureDesc::new(width, height, srgb)
+                            .with_filter(filter)
+                            .with_address_mode(address_mode);
+                        match renderer.upload_external_rgba8(desc, &rgba) {
+                            Ok(new_slot) => {
+                                self.external_gpu_slots.insert(
+                                    handle,
+                                    (new_slot, width, height, srgb, filter, address_mode),
+                                );
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_external_texture_slot(handle, Ok(new_slot));
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[unbound-app] Could not re-upload resized external texture {handle:?} ({width}x{height}): {error:?}"
+                                );
+                                self.runtime.asset_hub_mut().commit_external_texture_slot(
+                                    handle,
+                                    Err(format!("{error:?}")),
+                                );
+                                if is_device_lost(&error) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    needs_redraw = true;
+                }
+                ExternalTextureOp::SetSampler {
+                    handle,
+                    filter,
+                    address_mode,
+                } => {
+                    if let Some(entry) = self.external_gpu_slots.get_mut(&handle) {
+                        let slot = entry.0;
+                        if let Err(error) =
+                            renderer.set_external_texture_sampler(slot, filter, address_mode)
+                        {
+                            eprintln!(
+                                "[unbound-app] Could not update sampler for external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                        } else {
+                            entry.4 = filter;
+                            entry.5 = address_mode;
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                ExternalTextureOp::Release { handle } => {
+                    if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
+                        if let Err(error) = renderer.destroy_external_texture(slot) {
+                            eprintln!(
+                                "[unbound-app] Could not destroy external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if needs_redraw {
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+        false
+    }
+
+    /// 消费本帧视频表面上传、离屏驱逐与主动释放操作，并将分配结果回写至 `AssetHub`。
+    ///
+    /// 返回 `true` 表示上传过程中捕获到 `DeviceLost`，调用方应短路并触发设备恢复。
+    pub(crate) fn process_video_surface_ops(
+        &mut self,
+        ops: Vec<VideoSurfaceOp>,
+        window: &NativeWindow,
+    ) -> bool {
+        if ops.is_empty() {
+            return false;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return false;
+        };
+        let mut needs_redraw = false;
+        for op in ops {
+            match op {
+                VideoSurfaceOp::UploadFrame {
+                    handle,
+                    frame,
+                    target_slot,
+                } => match renderer.upload_video_frame(target_slot, &frame) {
+                    Ok(result) => {
+                        let old_slot = self.runtime.asset_hub_mut().commit_video_surface_slot(
+                            handle,
+                            result.slot,
+                            frame.width,
+                            frame.height,
+                            frame.format,
+                            result.vram_bytes,
+                        );
+                        if let Some(stale_slot) = old_slot {
+                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                                let _ = renderer.destroy_external_texture(blur_slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_blurred_texture_slot(stale_slot, None);
+                            }
+                            if let Err(error) = renderer.destroy_video_surface(stale_slot) {
+                                eprintln!(
+                                    "[unbound-app] Could not destroy previous video surface {handle:?} (slot {stale_slot}): {error:?}"
+                                );
+                            }
+                        }
+                        if target_slot != Some(result.slot) {
+                            needs_redraw = true;
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[unbound-app] Could not upload video frame for {handle:?} ({}x{}): {error:?}",
+                            frame.width, frame.height
+                        );
+                        let lost = is_device_lost(&error);
+                        let stale_slot = self
+                            .runtime
+                            .asset_hub_mut()
+                            .mark_video_surface_upload_failed(
+                                handle,
+                                frame.width,
+                                frame.height,
+                                frame.format,
+                            );
+                        if lost {
+                            return true;
+                        }
+                        if let Some(stale_slot) = stale_slot {
+                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                                let _ = renderer.destroy_external_texture(blur_slot);
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_blurred_texture_slot(stale_slot, None);
+                            }
+                            if let Err(destroy_err) = renderer.destroy_video_surface(stale_slot) {
+                                eprintln!(
+                                    "[unbound-app] Could not destroy failed video surface {handle:?} (slot {stale_slot}): {destroy_err:?}"
+                                );
+                            }
+                        }
+                        needs_redraw = true;
+                    }
+                },
+                VideoSurfaceOp::Evict { handle, slot } => {
+                    if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        let _ = renderer.destroy_external_texture(blur_slot);
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_blurred_texture_slot(slot, None);
+                    }
+                    if let Err(error) = renderer.destroy_video_surface(slot) {
+                        eprintln!(
+                            "[unbound-app] Could not destroy evicted video surface {handle:?} (slot {slot}): {error:?}"
+                        );
+                    }
+                    needs_redraw = true;
+                }
+                VideoSurfaceOp::Release { handle, slot } => {
+                    if let Some(slot) = slot {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.destroy_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
+                        if let Err(error) = renderer.destroy_video_surface(slot) {
+                            eprintln!(
+                                "[unbound-app] Could not destroy released video surface {handle:?} (slot {slot}): {error:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if needs_redraw {
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+        false
+    }
+
+    /// 执行本帧外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
+    pub(crate) fn process_texture_blurs(
+        &mut self,
+        requests: &[crate::TextureBlurRequest],
+        window: &NativeWindow,
+    ) -> bool {
+        if requests.is_empty() {
+            return false;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return false;
+        };
+        let slot_changed = crate::process_texture_blurs(
+            renderer,
+            self.blur_tracker,
+            self.runtime.asset_hub_mut(),
+            requests,
+        );
+        if slot_changed {
+            self.runtime.backfill_blurred_texture_slots();
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+        slot_changed
+    }
+
+    /// 同步本帧活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
+    pub(crate) fn sync_viewports_3d(
+        &mut self,
+        entries: &[crate::Viewport3DFrameEntry],
+        window: &NativeWindow,
+    ) {
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let mut active_ids = HashSet::with_capacity(entries.len());
+        let mut slot_changed = false;
+        let mut awaiting_first_render = false;
+        for entry in entries {
+            active_ids.insert(entry.viewport_id);
+            if let Err(error) = renderer.sync_viewport_layout(
+                entry.viewport_id,
+                entry.logical_rect,
+                entry.render_scale,
+                entry.physical_size,
+            ) {
+                eprintln!(
+                    "[unbound-app] Could not sync 3D viewport target {:?}: {error:?}",
+                    entry.viewport_id
+                );
+            }
+            let committed = renderer.viewport_bindless_slot(entry.viewport_id);
+            if self.runtime.viewport_3d_slot(entry.viewport_id) != committed {
+                slot_changed = true;
+            }
+            if committed.is_none() && entry.physical_size.is_some() {
+                awaiting_first_render = true;
+            }
+            self.runtime
+                .commit_viewport_3d_slot(entry.viewport_id, committed);
+        }
+        // 本帧未挂载或退化为零尺寸的已注册视口需显式暂停，避免继续离屏渲染。
+        for id in renderer.viewport_ids() {
+            if active_ids.contains(&id) {
+                continue;
+            }
+            if let Err(error) =
+                renderer.sync_viewport_layout(id, unbound_math::Rect::ZERO, 1.0, None)
+            {
+                eprintln!(
+                    "[unbound-app] Could not pause inactive 3D viewport target {id:?}: {error:?}"
+                );
+            }
+        }
+        let dispatches = renderer.take_viewport_pass_dispatches();
+        if dispatches > 0 {
+            self.runtime.record_viewport_pass_dispatches(dispatches);
+        }
+        if slot_changed {
+            self.runtime.invalidate();
+            window.request_redraw();
+        } else if awaiting_first_render {
+            window.request_redraw();
+        }
+    }
+
+    /// 消费本帧 BC7 压缩纹理图集页与独立大图操作（不支持 BC7 时自动降级至 RGBA8 软解码路径）。
+    pub(crate) fn process_bc7_ops(
+        &mut self,
+        ops: Vec<Bc7GpuOp>,
+        window: &NativeWindow,
+        paint_only_invalidate: bool,
+    ) {
+        if ops.is_empty() {
+            return;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let supports_bc7 = renderer.compressed_texture_capabilities().supports_bc7;
+        let mut needs_redraw = false;
+        let mut dirty_fallback_pages: FxHashSet<AtlasPageId> = FxHashSet::default();
+
+        for op in ops {
+            match op {
+                Bc7GpuOp::CreateAtlasPage { page_id } => {
+                    if supports_bc7 {
+                        match renderer.create_bc7_atlas_page(page_id.0) {
+                            Ok(slot) => {
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_bc7_page_slot(page_id, Ok(slot));
+                                needs_redraw = true;
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[unbound-app] Could not create BC7 atlas page {page_id:?}: {error:?}"
+                                );
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_bc7_page_slot(page_id, Err(format!("{error:?}")));
+                                needs_redraw = true;
+                            }
+                        }
+                    } else {
+                        let page_bytes =
+                            (BC7_ATLAS_PAGE_SIZE as usize) * (BC7_ATLAS_PAGE_SIZE as usize) * 4;
+                        let canvas = vec![0u8; page_bytes];
+                        let desc = ManagedExternalTextureDesc::new(
+                            BC7_ATLAS_PAGE_SIZE,
+                            BC7_ATLAS_PAGE_SIZE,
+                            false,
+                        );
+                        match renderer.upload_external_rgba8(desc, &canvas) {
+                            Ok(slot) => {
+                                self.bc7_fallback_pages.insert(page_id, (slot, canvas));
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_bc7_page_slot(page_id, Ok(slot));
+                                needs_redraw = true;
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[unbound-app] Could not create RGBA8 fallback atlas page {page_id:?}: {error:?}"
+                                );
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_bc7_page_slot(page_id, Err(format!("{error:?}")));
+                                needs_redraw = true;
+                            }
+                        }
+                    }
+                }
+                Bc7GpuOp::UploadAtlasRegion {
+                    page_id,
+                    x,
+                    y,
+                    width,
+                    height,
+                    bytes,
+                } => {
+                    if supports_bc7 {
+                        if let Err(error) = renderer
+                            .stage_bc7_atlas_subregion(page_id.0, x, y, width, height, &bytes)
+                        {
+                            eprintln!(
+                                "[unbound-app] Could not stage BC7 atlas region on {page_id:?} ({x}, {y}, {width}x{height}): {error:?}"
+                            );
+                        } else {
+                            needs_redraw = true;
+                        }
+                    } else if let Some((_, canvas)) = self.bc7_fallback_pages.get_mut(&page_id) {
+                        match CompressedTexturePayload::bc7_unorm(width, height, bytes) {
+                            Ok(payload) => {
+                                let rgba = decode_bc7_to_rgba8_fallback(&payload);
+                                let page_stride = (BC7_ATLAS_PAGE_SIZE as usize) * 4;
+                                let row_bytes = (width as usize) * 4;
+                                for row in 0..(height as usize) {
+                                    let dst_offset =
+                                        ((y as usize) + row) * page_stride + (x as usize) * 4;
+                                    let src_offset = row * row_bytes;
+                                    if dst_offset + row_bytes <= canvas.len()
+                                        && src_offset + row_bytes <= rgba.len()
+                                    {
+                                        canvas[dst_offset..dst_offset + row_bytes].copy_from_slice(
+                                            &rgba[src_offset..src_offset + row_bytes],
+                                        );
+                                    }
+                                }
+                                dirty_fallback_pages.insert(page_id);
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[unbound-app] Invalid BC7 payload for RGBA8 fallback page {page_id:?}: {error}"
+                                );
+                            }
+                        }
+                    }
+                }
+                Bc7GpuOp::DestroyAtlasPage { page_id } => {
+                    if supports_bc7 {
+                        if let Err(error) = renderer.destroy_bc7_atlas_page(page_id.0) {
+                            eprintln!(
+                                "[unbound-app] Could not destroy BC7 atlas page {page_id:?}: {error:?}"
+                            );
+                        }
+                    } else if let Some((slot, _)) = self.bc7_fallback_pages.remove(&page_id) {
+                        dirty_fallback_pages.remove(&page_id);
+                        if let Err(error) = renderer.destroy_external_texture(slot) {
+                            eprintln!(
+                                "[unbound-app] Could not destroy RGBA8 fallback atlas page {page_id:?} (slot {slot}): {error:?}"
+                            );
+                        }
+                    }
+                }
+                Bc7GpuOp::UploadStandalone {
+                    asset_id,
+                    width,
+                    height,
+                    bytes,
+                } => {
+                    if supports_bc7 {
+                        match renderer.upload_external_bc7(width, height, &bytes) {
+                            Ok(slot) => {
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_bc7_standalone_slot(asset_id, Ok(slot));
+                                needs_redraw = true;
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[unbound-app] Could not upload standalone BC7 texture {asset_id:?} ({width}x{height}): {error:?}"
+                                );
+                                self.runtime.asset_hub_mut().commit_bc7_standalone_slot(
+                                    asset_id,
+                                    Err(format!("{error:?}")),
+                                );
+                                needs_redraw = true;
+                            }
+                        }
+                    } else {
+                        match CompressedTexturePayload::bc7_unorm(width, height, bytes) {
+                            Ok(payload) => {
+                                let rgba = decode_bc7_to_rgba8_fallback(&payload);
+                                let desc = ManagedExternalTextureDesc::new(width, height, false);
+                                match renderer.upload_external_rgba8(desc, &rgba) {
+                                    Ok(slot) => {
+                                        self.bc7_fallback_standalone.insert(asset_id, slot);
+                                        self.runtime
+                                            .asset_hub_mut()
+                                            .commit_bc7_standalone_slot(asset_id, Ok(slot));
+                                        needs_redraw = true;
+                                    }
+                                    Err(error) => {
+                                        eprintln!(
+                                            "[unbound-app] Could not upload standalone RGBA8 fallback texture {asset_id:?}: {error:?}"
+                                        );
+                                        self.runtime.asset_hub_mut().commit_bc7_standalone_slot(
+                                            asset_id,
+                                            Err(format!("{error:?}")),
+                                        );
+                                        needs_redraw = true;
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[unbound-app] Invalid standalone BC7 payload for {asset_id:?}: {error}"
+                                );
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_bc7_standalone_slot(asset_id, Err(error.to_string()));
+                                needs_redraw = true;
+                            }
+                        }
+                    }
+                }
+                Bc7GpuOp::DestroyStandalone { asset_id, slot } => {
+                    if supports_bc7 {
+                        if let Err(error) = renderer.destroy_external_bc7(slot) {
+                            eprintln!(
+                                "[unbound-app] Could not destroy standalone BC7 texture {asset_id:?} (slot {slot}): {error:?}"
+                            );
+                        }
+                    } else {
+                        let target_slot = self
+                            .bc7_fallback_standalone
+                            .remove(&asset_id)
+                            .unwrap_or(slot);
+                        if let Err(error) = renderer.destroy_external_texture(target_slot) {
+                            eprintln!(
+                                "[unbound-app] Could not destroy standalone RGBA8 fallback texture {asset_id:?} (slot {target_slot}): {error:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        for page_id in dirty_fallback_pages {
+            let Some((slot, canvas)) = self.bc7_fallback_pages.get(&page_id) else {
+                continue;
+            };
+            if let Err(error) = renderer.update_external_rgba8(*slot, canvas) {
+                eprintln!(
+                    "[unbound-app] Could not update RGBA8 fallback atlas page {page_id:?}: {error:?}"
+                );
+            } else {
+                needs_redraw = true;
+            }
+        }
+
+        if needs_redraw {
+            if paint_only_invalidate {
+                // 常规 BC7 纹理上传仅更新像素内容，按需标记 PAINT 避免无条件触发整树布局重建与命中表刷新。
+                self.runtime.invalidate_paint();
+            } else {
+                self.runtime.invalidate();
+            }
+            window.request_redraw();
+        }
+    }
+
+    /// 消费本帧瓦片图集页创建、单元格上传与页面销毁操作。
+    pub(crate) fn process_tile_atlas_ops(&mut self, ops: Vec<TileAtlasOp>, window: &NativeWindow) {
+        if ops.is_empty() {
+            return;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let mut needs_redraw = false;
+
+        for op in ops {
+            match op {
+                TileAtlasOp::CreatePage {
+                    page_id,
+                    layout,
+                    srgb,
+                } => match renderer.create_tile_atlas_page(page_id, layout, srgb) {
+                    Ok(slot) => {
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_tile_atlas_page_slot(page_id, Ok(slot));
+                        needs_redraw = true;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[unbound-app] Could not create tile atlas page {page_id}: {error:?}"
+                        );
+                        self.runtime
+                            .asset_hub_mut()
+                            .commit_tile_atlas_page_slot(page_id, Err(format!("{error:?}")));
+                        needs_redraw = true;
+                    }
+                },
+                TileAtlasOp::UploadCell {
+                    page_id,
+                    cell_index,
+                    x,
+                    y,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    if let Err(error) = renderer
+                        .stage_tile_atlas_cell(page_id, cell_index, x, y, width, height, rgba)
+                    {
+                        eprintln!(
+                            "[unbound-app] Could not stage tile atlas cell {cell_index} on page {page_id} ({x}, {y}, {width}x{height}): {error:?}"
+                        );
+                    } else {
+                        needs_redraw = true;
+                    }
+                }
+                TileAtlasOp::DestroyPage { page_id } => {
+                    if let Err(error) = renderer.destroy_tile_atlas_page(page_id) {
+                        eprintln!(
+                            "[unbound-app] Could not destroy tile atlas page {page_id}: {error:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        if needs_redraw {
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+    }
+
+    /// 严格按“清空资产回执 -> 按策略等待 GPU -> 销毁交换链与表面 -> 释放渲染器”的顺序回收本窗口 Vulkan 资源。
+    pub(crate) fn destroy_window_vulkan(
+        &mut self,
+        swapchain: &mut Option<Swapchain>,
+        surface: &mut Option<Surface>,
+        strategy: VulkanWaitStrategy,
+    ) {
+        self.external_gpu_slots.clear();
+        *self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
+        self.bc7_fallback_pages.clear();
+        self.bc7_fallback_standalone.clear();
+        self.runtime
+            .asset_hub_mut()
+            .invalidate_all_external_textures();
+        self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
+        self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
+        self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+        self.runtime
+            .asset_hub_mut()
+            .set_tile_atlas_gpu_backed(false);
+        let renderer = self.renderer.take();
+        let swapchain = swapchain.take();
+        let surface = surface.take();
+        if let Some(mut renderer) = renderer {
+            match strategy {
+                VulkanWaitStrategy::DeviceWaitIdle => {
+                    // 必须先等待队列空闲，确保在途帧信号量与交换链图像全部退役后再销毁。
+                    renderer.gpu.wait_idle();
+                }
+                VulkanWaitStrategy::PerWindowFenceAndFreeAtlases => {
+                    // 仅等待本窗口自身在飞帧围栏退役，禁止调用全局 `vkDeviceWaitIdle` 阻塞共享 `VkDevice` 上的其他存活窗口。
+                    let _ = renderer.wait_for_previous_frame();
+                }
+            }
+            if let Some(swapchain) = swapchain {
+                swapchain.destroy(&renderer.gpu);
+            }
+            if let Some(surface) = surface {
+                surface.destroy(&renderer.gpu);
+            }
+            let atlases_to_free = match strategy {
+                VulkanWaitStrategy::DeviceWaitIdle => None,
+                VulkanWaitStrategy::PerWindowFenceAndFreeAtlases => renderer.atlases().cloned(),
+            };
+            if let Some(atlases) = atlases_to_free {
+                // 每个窗口持有独立的 AtlasSet（包含暂存缓冲区），在销毁渲染器前幂等释放。
+                atlases.free();
+            }
+            renderer.destroy();
+        }
+    }
+}
+
+// ============================================================================
+// 第 3 层：3D 视口工厂、外观同步与节流/生命周期状态机
+// ============================================================================
+
+/// 在运行期追加 3D 视口自定义渲染通道工厂；若渲染器已就绪则立即注册（首帧渲染完成前保持占位槽位 `None`）。
+pub(crate) fn register_viewport_pass_factory<A: Application>(
+    runtime: &mut AppRuntime<A>,
+    renderer: Option<&mut Renderer>,
+    factories: &mut Vec<crate::window_runner::ViewportPassFactory>,
+    factory: impl Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync + 'static,
+) {
+    let boxed: crate::window_runner::ViewportPassFactory = Box::new(factory);
+    if let Some(renderer) = renderer {
+        let pass = boxed();
+        let viewport_id = pass.viewport_id();
+        match renderer.register_viewport_pass(pass) {
+            Ok(_slot) => {
+                let committed = renderer.viewport_bindless_slot(viewport_id);
+                runtime.commit_viewport_3d_slot(viewport_id, committed);
+            }
+            Err(error) => {
+                eprintln!(
+                    "[unbound-app] Could not register 3D viewport pass {viewport_id:?}: {error:?}"
+                );
+            }
+        }
+    }
+    factories.push(boxed);
+}
+
+/// 将所有已登记的 3D 视口通道工厂重新注册到当前渲染器（首帧离屏渲染完成前不提前暴露槽位）。
+pub(crate) fn register_all_viewport_passes<A: Application>(
+    runtime: &mut AppRuntime<A>,
+    renderer: Option<&mut Renderer>,
+    factories: &[crate::window_runner::ViewportPassFactory],
+) {
+    let Some(renderer) = renderer else {
+        return;
+    };
+    for factory in factories {
+        let pass = factory();
+        let viewport_id = pass.viewport_id();
+        match renderer.register_viewport_pass(pass) {
+            Ok(_slot) => {
+                let committed = renderer.viewport_bindless_slot(viewport_id);
+                runtime.commit_viewport_3d_slot(viewport_id, committed);
+            }
+            Err(error) => {
+                eprintln!(
+                    "[unbound-app] Could not register 3D viewport pass {viewport_id:?}: {error:?}"
+                );
+            }
+        }
+    }
+}
+
+/// 窗口外观同步宿主上下文（收拢外观账本、渲染器、边框指标与任务栏图标状态）。
+pub(crate) struct WindowAppearanceHost<'a> {
+    pub(crate) appearance: &'a mut WindowAppearance,
+    pub(crate) renderer: &'a mut Option<Renderer>,
+    pub(crate) frame_metrics: Option<&'a FrameHitMetrics>,
+    pub(crate) app_icon: &'a crate::icon::AppIcon,
+    pub(crate) applied_icon_dark: &'a mut Option<bool>,
+}
+
+impl WindowAppearanceHost<'_> {
+    /// 执行外观变更 Diff（同步原生窗口材质与渲染器清屏透明度）。
+    pub(crate) fn apply_appearance_diff(&mut self, window: &NativeWindow, diff: AppearanceDiff) {
+        crate::appearance::apply_appearance_diff_to_window(&diff, window, self.frame_metrics);
+        if let (Some(clear_alpha), Some(renderer)) = (diff.clear_alpha, self.renderer.as_mut()) {
+            renderer.set_clear_alpha(clear_alpha);
+        }
+    }
+
+    /// 将外观意图账本与深浅色任务栏图标同步至窗口与渲染器。
+    pub(crate) fn sync_appearance<A: Application>(
+        &mut self,
+        runtime: &AppRuntime<A>,
+        theme_driver: &ThemeTransitionDriver,
+        window: &NativeWindow,
+    ) {
+        let caps = AppearanceCaps::new(
+            unbound_platform::windows_build(),
+            runtime.premultiplied_surface(),
+            unbound_platform::accent_policy_export_available(),
+        );
+        // 修订后 ADR 0034：原生后景在 t = 0 即刻同步目标深浅模式，与系统 Mica 渐变同步起跑。
+        let theme = theme_driver.effective_backdrop_theme();
+        self.appearance.set_host_clear_alpha(runtime.clear_alpha());
+        let diff = self
+            .appearance
+            .set_intent(runtime.backdrop_intent(), caps, theme);
+        self.apply_appearance_diff(window, diff);
+        let is_dark = theme == ThemeKind::Dark;
+        if *self.applied_icon_dark != Some(is_dark) {
+            let icon = self.app_icon.to_window_icon_for_theme(is_dark);
+            if !icon.is_empty() {
+                let _ = window.set_window_icon(&icon);
+            }
+            *self.applied_icon_dark = Some(is_dark);
+        }
+    }
+}
+
+/// 每窗节流与延迟复显生命周期状态机借用视图。
+pub(crate) struct WindowThrottleLifecycle<'a, A: Application> {
+    pub(crate) was_suspended: &'a mut bool,
+    pub(crate) frame_dropped: &'a mut bool,
+    pub(crate) swapchain_dirty: &'a mut bool,
+    pub(crate) residency: &'a mut crate::WindowResidencyState,
+    pub(crate) deferred_reveal: &'a mut crate::DeferredRevealState,
+    pub(crate) runtime: &'a mut AppRuntime<A>,
+}
+
+impl<A: Application> WindowThrottleLifecycle<'_, A> {
+    /// 判断当前帧是否因窗口最小化或遮挡暂停而应跳过构建与交换链提交。
+    ///
+    /// 返回 `(skip, resumed_from_suspend)`：从暂停态恢复可见时自动置位 `frame_dropped`
+    /// 并全量失效运行时，使调用方可按需补齐多窗主题终态吸附等宿主动作。
+    pub(crate) fn should_skip_frame_for_throttle(&mut self, pacer: &FramePacer) -> (bool, bool) {
+        if pacer.is_suspended() {
+            *self.was_suspended = true;
+            return (true, false);
+        }
+        if *self.was_suspended {
+            *self.was_suspended = false;
+            *self.frame_dropped = true;
+            self.runtime.invalidate();
+            return (false, true);
+        }
+        (false, false)
+    }
+
+    /// 处理窗口最小化状态切换；恢复可见时强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    pub(crate) fn apply_minimized_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        minimized: bool,
+    ) -> bool {
+        pacer.set_minimized(minimized);
+        if minimized {
+            *self.was_suspended = true;
+            false
+        } else {
+            *self.was_suspended = false;
+            *self.frame_dropped = true;
+            *self.swapchain_dirty = true;
+            self.runtime.invalidate();
+            pacer.request_immediate(Instant::now());
+            true
+        }
+    }
+
+    /// 处理窗口可见性切换；恢复可见时取消挂起复显、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
+    pub(crate) fn apply_visibility_changed_event(
+        &mut self,
+        pacer: &mut FramePacer,
+        visible: bool,
+    ) -> bool {
+        pacer.set_visible(visible);
+        self.residency.set_visible(visible);
+        if visible {
+            let _ = self.deferred_reveal.cancel();
+            *self.was_suspended = false;
+            *self.frame_dropped = true;
+            *self.swapchain_dirty = true;
+            self.runtime.invalidate();
+            pacer.request_immediate(Instant::now());
+            true
+        } else {
+            *self.was_suspended = true;
+            false
+        }
+    }
+
+    /// 处理窗口遮挡状态切换；解除遮挡时强制全量失效，返回是否应立即请求重绘。
+    pub(crate) fn apply_occluded_event(&mut self, pacer: &mut FramePacer, occluded: bool) -> bool {
+        pacer.set_occluded(occluded);
+        let _ = self.runtime.set_window_occluded(occluded);
+        if occluded {
+            *self.was_suspended = true;
+            false
+        } else {
+            *self.was_suspended = false;
+            *self.frame_dropped = true;
+            self.runtime.invalidate();
+            pacer.request_immediate(Instant::now());
+            true
+        }
+    }
+
+    /// 若窗口处于隐藏态或已在等待复显，则挂起延迟复显并立即解除节流、标记脏与请求重绘。
+    pub(crate) fn arm_deferred_reveal(
+        &mut self,
+        currently_visible: bool,
+        activate_foreground: bool,
+        pacer: &mut FramePacer,
+        extra_pacer: Option<&mut FramePacer>,
+        window: &NativeWindow,
+    ) -> bool {
+        if !self
+            .deferred_reveal
+            .request_show(currently_visible, activate_foreground)
+        {
+            return false;
+        }
+        let now = Instant::now();
+        pacer.set_visible(true);
+        pacer.set_occluded(false);
+        pacer.set_minimized(false);
+        *self.was_suspended = false;
+        *self.frame_dropped = true;
+        self.runtime.invalidate();
+        pacer.request_immediate(now);
+        if let Some(extra) = extra_pacer {
+            extra.set_visible(true);
+            extra.set_occluded(false);
+            extra.set_minimized(false);
+            extra.request_immediate(now);
+        }
+        window.request_redraw();
+        true
+    }
+
+    /// 在新帧成功 `present` 或进入兜底路径时消费挂起复显状态，立刻显示窗口并按需激活到前台。
+    pub(crate) fn finish_deferred_reveal(
+        &mut self,
+        state: &mut PlatformState,
+        local_pacer: Option<&mut FramePacer>,
+        window: &NativeWindow,
+        fallback: bool,
+        no_activate: bool,
+    ) -> Option<crate::DeferredRevealAction> {
+        let action = if fallback {
+            self.deferred_reveal.fallback_reveal()
+        } else {
+            self.deferred_reveal.on_frame_presented()
+        }?;
+        if no_activate {
+            window.set_visible_no_activate(true);
+        } else {
+            window.set_visible(true);
+            if action.activate_foreground {
+                window.activate_foreground();
+            }
+        }
+        self.residency.set_visible(true);
+        if let Some(pacer) = local_pacer {
+            pacer.set_visible(true);
+            pacer.set_occluded(false);
+            pacer.set_minimized(false);
+        }
+        state.visible = true;
+        state.occluded = false;
+        state.minimized = false;
+        state.pacer.set_visible(true);
+        state.pacer.set_occluded(false);
+        state.pacer.set_minimized(false);
+        state.occlusion.set_visible(true);
+        Some(action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use unbound_math::Vec2;
+    use unbound_platform::FramePacer;
+    use unbound_platform::window::{Modifiers, MouseButton, PlatformKey};
+    use unbound_widgets::ContextKey;
+
+    use super::{
+        SignalWaker, WindowThrottleLifecycle, translate_app_key, translate_modifiers,
+        translate_pointer_button, translate_tray_context_key,
+    };
+    use crate::{
+        AppContext, AppEvent, AppKey, AppRuntime, AppWaker, Application, DeferredRevealState,
+        DirtyFlags, EventOutcome, ViewBuilder, WindowResidencyState,
+    };
+
+    struct DummyApp;
+
+    impl Application for DummyApp {
+        type State = ();
+
+        fn init(&mut self, _: &mut AppContext) {}
+
+        fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+    }
+
+    #[test]
+    fn signal_waker_invokes_callback_and_formats_debug() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let waker = SignalWaker(Arc::new(move || {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(format!("{waker:?}"), "SignalWaker");
+        waker.wake();
+        waker.wake();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn translate_input_helpers_cover_keys_modifiers_buttons_and_tray_keys() {
+        assert_eq!(
+            translate_app_key(&PlatformKey::Named("Tab".to_owned())),
+            AppKey::Tab
+        );
+        assert_eq!(
+            translate_app_key(&PlatformKey::Named("Space".to_owned())),
+            AppKey::Space
+        );
+        assert_eq!(
+            translate_app_key(&PlatformKey::Named("F12".to_owned())),
+            AppKey::F(12)
+        );
+        assert_eq!(
+            translate_app_key(&PlatformKey::Character("a".to_owned())),
+            AppKey::Character('a')
+        );
+        assert_eq!(
+            translate_app_key(&PlatformKey::Other(99)),
+            AppKey::Character('\0')
+        );
+
+        let mods = translate_modifiers(Modifiers {
+            shift: true,
+            control: true,
+            alt: false,
+            meta: true,
+        });
+        assert!(mods.shift && mods.ctrl && !mods.alt && mods.meta);
+
+        assert_eq!(
+            translate_pointer_button(MouseButton::Left),
+            Some(unbound_input::PointerButton::Left)
+        );
+        assert_eq!(
+            translate_pointer_button(MouseButton::Other(1)),
+            Some(unbound_input::PointerButton::Back)
+        );
+        assert_eq!(
+            translate_pointer_button(MouseButton::Other(2)),
+            Some(unbound_input::PointerButton::Forward)
+        );
+        assert_eq!(translate_pointer_button(MouseButton::Other(9)), None);
+
+        assert_eq!(
+            translate_tray_context_key(&PlatformKey::Named("ArrowUp".to_owned())),
+            Some(ContextKey::Up)
+        );
+        assert_eq!(
+            translate_tray_context_key(&PlatformKey::Named("Escape".to_owned())),
+            Some(ContextKey::Escape)
+        );
+        assert_eq!(
+            translate_tray_context_key(&PlatformKey::Character("x".to_owned())),
+            None
+        );
+    }
+
+    #[test]
+    fn throttle_lifecycle_tracks_suspend_resume_and_visibility_transitions() {
+        let mut runtime = AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0));
+        let _ = runtime.frame(0.0);
+        let mut pacer = FramePacer::new(Duration::from_millis(16));
+        let mut was_suspended = false;
+        let mut frame_dropped = false;
+        let mut swapchain_dirty = false;
+        let mut residency = WindowResidencyState::new();
+        residency.set_visible(true);
+        let mut deferred_reveal = DeferredRevealState::new();
+
+        {
+            let mut lifecycle = WindowThrottleLifecycle {
+                was_suspended: &mut was_suspended,
+                frame_dropped: &mut frame_dropped,
+                swapchain_dirty: &mut swapchain_dirty,
+                residency: &mut residency,
+                deferred_reveal: &mut deferred_reveal,
+                runtime: &mut runtime,
+            };
+
+            // 休眠态跳帧并标记挂起，恢复可见后首帧返回 resumed = true 并全量失效。
+            pacer.set_minimized(true);
+            assert_eq!(lifecycle.should_skip_frame_for_throttle(&pacer), (true, false));
+            pacer.set_minimized(false);
+            assert_eq!(lifecycle.should_skip_frame_for_throttle(&pacer), (false, true));
+            assert_eq!(lifecycle.should_skip_frame_for_throttle(&pacer), (false, false));
+        }
+        assert!(!was_suspended);
+        assert!(frame_dropped);
+        assert_eq!(runtime.dirty(), DirtyFlags::ALL);
+
+        // 最小化、可见性与遮挡事件流转校验。
+        let _ = runtime.frame(0.0);
+        frame_dropped = false;
+        swapchain_dirty = false;
+        {
+            let mut lifecycle = WindowThrottleLifecycle {
+                was_suspended: &mut was_suspended,
+                frame_dropped: &mut frame_dropped,
+                swapchain_dirty: &mut swapchain_dirty,
+                residency: &mut residency,
+                deferred_reveal: &mut deferred_reveal,
+                runtime: &mut runtime,
+            };
+            assert!(!lifecycle.apply_minimized_event(&mut pacer, true));
+            assert!(lifecycle.apply_minimized_event(&mut pacer, false));
+            assert!(!lifecycle.apply_visibility_changed_event(&mut pacer, false));
+            assert!(lifecycle.apply_visibility_changed_event(&mut pacer, true));
+            assert!(!lifecycle.apply_occluded_event(&mut pacer, true));
+            assert!(lifecycle.apply_occluded_event(&mut pacer, false));
+        }
+        assert!(!was_suspended);
+        assert!(frame_dropped);
+        assert!(swapchain_dirty);
+        assert!(residency.is_visible());
+        assert_eq!(runtime.dirty(), DirtyFlags::ALL);
+    }
+}
