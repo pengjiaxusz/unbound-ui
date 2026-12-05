@@ -1965,8 +1965,10 @@ mod tests {
         );
 
         let mut overlay = crate::OverlaySurface::popover(0x5556, list_vp);
-        let mut unclipped = unbound_gpu::GpuPrimitiveInstance::default();
-        unclipped.clip_idx = unbound_gpu::CLIP_NONE;
+        let unclipped = unbound_gpu::GpuPrimitiveInstance {
+            clip_idx: unbound_gpu::CLIP_NONE,
+            ..Default::default()
+        };
         overlay.primitives.push(unclipped);
         let clip_idx = mid_win.push_viewport_clip(&mut overlay);
         let prim_start = overlay.primitives.len();
