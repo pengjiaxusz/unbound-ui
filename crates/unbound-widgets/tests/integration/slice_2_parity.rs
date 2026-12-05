@@ -23,8 +23,8 @@ use unbound_widgets::slot_fixture::{
     emit_canonical_title_bar_fixture,
 };
 use unbound_widgets::{
-    ControlState, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
-    NavigationViewPaneDisplayMode, NavigationViewState, ShellIcon, TextCtx, emit_navigation_view,
+    ControlState, FluentIcon, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
+    NavigationViewPaneDisplayMode, NavigationViewState, TextCtx, emit_navigation_view,
 };
 
 /// 构造供纯代码级测试使用的测量上下文。
@@ -242,6 +242,13 @@ fn command_bar_normal_and_disabled_and_focused_states() {
             .primitives
             .iter()
             .map(|p| Token::new(p.fill_token_or_uv as u16))
+            .chain(
+                disabled
+                    .output
+                    .icons
+                    .iter()
+                    .map(|c| c.options.effective_color()),
+            )
             .collect();
         assert!(icon_tokens.contains(&Token::TEXT_DISABLED));
         assert!(!icon_tokens.contains(&Token::TEXT_PRIMARY));
@@ -359,10 +366,10 @@ fn navigation_view_normal_and_disabled_and_focused_states() {
             rect,
             vec![
                 NavigationViewMenuItem::item(
-                    NavigationViewItem::new(1, "Home").with_icon(ShellIcon::Grid),
+                    NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Grid),
                 ),
                 NavigationViewMenuItem::item(
-                    NavigationViewItem::new(2, "Library").with_icon(ShellIcon::Layers),
+                    NavigationViewItem::new(2, "Library").with_icon(FluentIcon::Layers),
                 ),
             ],
         )

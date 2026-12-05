@@ -2,6 +2,7 @@
 
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
+use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
     FloatingWindowPolicy, ScreenRect, SurfaceAlpha, TrayCustomMenuRequest, TrayId, TrayMenuAnchor,
@@ -16,7 +17,7 @@ use unbound_widgets::menu::{
     CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT, MenuDesc,
     MenuItem, emit_menu_with_text_ctx,
 };
-use unbound_widgets::shell::{ShellIcon, WidgetIcon};
+use unbound_widgets::shell::WidgetIcon;
 use unbound_widgets::shortcut_hint::ShortcutHintDesc;
 use unbound_widgets::{ControlState, PointerPhase, TextCtx};
 
@@ -229,10 +230,7 @@ fn estimate_text_width(text: &str, ascii_advance: f32, wide_advance: f32) -> f32
 /// 计算给定 [`MenuItem`] 列表对应的逻辑菜单尺寸（dp）。
 fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
     let has_icon_col = items.iter().any(|item| {
-        !item.separator
-            && (item.widget_icon != WidgetIcon::None
-                || item.checked.is_some()
-                || item.icon.is_some())
+        !item.separator && (item.widget_icon != WidgetIcon::None || item.checked.is_some())
     });
     let base_horizontal = MENU_PANEL_PADDING * 2.0
         + 24.0
@@ -425,7 +423,7 @@ impl ActiveTrayMenuSession {
             let mut items = Vec::with_capacity(sub_items.len() + SUBMENU_HEADER_ROWS);
             items.push(
                 MenuItem::action(parent_label)
-                    .with_widget_icon(WidgetIcon::Vector(ShellIcon::ChevronLeft)),
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::ChevronLeft)),
             );
             items.push(MenuItem::separator());
             items.extend_from_slice(sub_items);

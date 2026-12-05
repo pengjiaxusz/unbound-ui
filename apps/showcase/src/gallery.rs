@@ -243,6 +243,8 @@ pub struct Gallery {
     pub clips: Vec<GpuClipNode>,
     /// 曲线与字形的载荷数据。
     pub payloads: Vec<GpuPayload>,
+    /// 待解析的延迟图标绘制指令。
+    pub pending_icons: Vec<unbound_widgets::IconDrawCommand>,
     /// 相机。
     pub camera: Camera,
 }
@@ -255,6 +257,7 @@ impl Gallery {
             transforms: vec![GpuTransform::IDENTITY],
             clips: Vec::new(),
             payloads: Vec::new(),
+            pending_icons: Vec::new(),
             camera: Camera::ui((1280.0, 720.0), 1.0),
         }
     }

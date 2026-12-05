@@ -375,7 +375,25 @@ impl ParitySession {
                 atlas_clock: 0,
                 raster_scale: 1.0,
             };
-            emit_case(case, bounds, &mut scene, &mut text_ctx, &mut texture_quads)?
+            let intrinsic = emit_case(case, bounds, &mut scene, &mut text_ctx, &mut texture_quads)?;
+            if !scene.pending_icons.is_empty() {
+                let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
+                    unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
+                };
+                let mut shaper = |glyph: &str, target: Rect, size: f32| {
+                    text_ctx.shape_symbol_glyph(glyph, target, size)
+                };
+                let mut icon_ctx =
+                    unbound_widgets::IconEmitContext::new(&mut self.labels.icon_atlas, 1.0)
+                        .with_system_extractor(&extractor)
+                        .with_symbol_shaper(&mut shaper);
+                icon_ctx.resolve_commands(
+                    &mut scene.pending_icons,
+                    &mut scene.primitives,
+                    &mut scene.payloads,
+                );
+            }
+            intrinsic
         };
 
         self.renderer
@@ -403,6 +421,21 @@ impl ParitySession {
                 }
             })
             .collect();
+        for upload in self.labels.icon_atlas.take_pending_uploads() {
+            let kind = match upload.format {
+                unbound_icons::IconAtlasFormat::R8 => AtlasKind::R8,
+                unbound_icons::IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
+            };
+            updates.push(AtlasUpload {
+                kind,
+                layer: upload.layer,
+                x: upload.x,
+                y: upload.y,
+                width: upload.width,
+                height: upload.height,
+                data: upload.data,
+            });
+        }
         for update in &updates {
             if update.kind == AtlasKind::R8 {
                 self.glyph_tiles.push(BadgeGlyph {
@@ -2193,7 +2226,7 @@ fn emit_case(
                 let stack_top = rect.origin.y + ((h - 30.0) * 0.5).round();
                 let icon_r = Rect::new(rect.origin.x, stack_top - 1.0, w, 16.0);
                 // 存在平台符号字体时，剥离线性混合字形并改用 sRGB 预混纹理绘制强调色底板上的图标与文字；
-                // 无符号字体时保留 fixture 内的 ShellIcon::Bold 矢量与标签图元，避免清空曲线载荷。
+                // 无符号字体时保留 fixture 内的 FluentIcon::Bold 统一图标与标签图元，避免清空曲线载荷。
                 if let Some(icon_quads) = text_ctx.shape_symbol_glyph(
                     unbound_widgets::slot_fixture::CANONICAL_APP_BAR_TOGGLE_BUTTON_GLYPH,
                     icon_r,
@@ -4982,6 +5015,14 @@ fn push(scene: &mut Gallery, mut output: unbound_widgets::WidgetOutput) {
                 primitive.clip_idx = primitive.clip_idx.saturating_add(base);
             }
         }
+    }
+    for mut icon in output.icons {
+        if let Some(base) = clip_base {
+            if icon.clip_idx != unbound_gpu::data::CLIP_NONE {
+                icon.clip_idx = icon.clip_idx.saturating_add(base);
+            }
+        }
+        scene.pending_icons.push(icon);
     }
     scene.primitives.extend(output.primitives);
     scene.payloads.extend(output.payloads);
