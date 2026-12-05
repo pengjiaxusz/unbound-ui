@@ -13,6 +13,7 @@ pub mod design;
 pub mod fonts;
 pub mod home;
 pub mod i18n;
+pub mod icons;
 pub mod input;
 pub mod layout;
 pub mod motion;
@@ -111,6 +112,7 @@ impl CategoryId {
                 PageId::Fonts,
                 PageId::Elevation,
                 PageId::Vector,
+                PageId::Icons,
             ],
             Self::Basic => &[
                 PageId::Buttons,
@@ -289,10 +291,12 @@ pub enum PageId {
     TextRender,
     /// 后景模式对照页：原生云母、自绘云母与关闭模式的运行时切换。
     Backdrop,
+    /// 统一图标系统专题页：覆盖全部 8 大主流图标形态、双色语义预设与平台合规边界。
+    Icons,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 28] = [
+    pub const ALL: [PageId; 29] = [
         PageId::Home,
         PageId::Colors,
         PageId::Typography,
@@ -321,6 +325,7 @@ impl PageId {
         PageId::Parity,
         PageId::TextRender,
         PageId::Backdrop,
+        PageId::Icons,
     ];
 
     #[must_use]
@@ -355,6 +360,7 @@ impl PageId {
             Self::Parity => 25,
             Self::TextRender => 26,
             Self::Backdrop => 27,
+            Self::Icons => 28,
         }
     }
 
@@ -368,9 +374,12 @@ impl PageId {
     pub const fn category(self) -> CategoryId {
         match self {
             Self::Home => CategoryId::Home,
-            Self::Colors | Self::Typography | Self::Fonts | Self::Elevation | Self::Vector => {
-                CategoryId::Design
-            }
+            Self::Colors
+            | Self::Typography
+            | Self::Fonts
+            | Self::Elevation
+            | Self::Vector
+            | Self::Icons => CategoryId::Design,
             Self::Buttons | Self::Toggles | Self::Sliders | Self::TextField => CategoryId::Basic,
             Self::Flex | Self::Overlays | Self::DragDrop => CategoryId::Layout,
             Self::ListView | Self::Assets => CategoryId::Collections,
@@ -396,6 +405,7 @@ impl PageId {
             Self::Fonts => fonts::FONTS_INFO,
             Self::Elevation => design::ELEVATION_INFO,
             Self::Vector => design::VECTOR_INFO,
+            Self::Icons => icons::ICONS_INFO,
             Self::Buttons => input::BUTTONS_INFO,
             Self::Toggles => input::TOGGLES_INFO,
             Self::Sliders => input::SLIDERS_INFO,
@@ -459,6 +469,11 @@ impl PageId {
                 "矢量图形与贝塞尔曲线",
                 "矢量与曲线",
                 "贝塞尔丝带在 GPU 上直接展开，同一曲线图元驱动首屏横幅、焦点环与无限画布缩略图。",
+            ),
+            Self::Icons => (
+                "图标系统（8 大主流形态）",
+                "图标系统",
+                "统一图标管线覆盖内置 Fluent 矢量、SVG（单色/多色/双语义）、Path、字体与符号、位图与图像、Win11 双色预设、Windows 运行时系统图标及动态矢量图标。",
             ),
             Self::Buttons => (
                 "按钮与交互状态",
@@ -590,6 +605,7 @@ impl PageId {
             Self::Fonts => fonts::FONTS_EXAMPLES,
             Self::Elevation => design::ELEVATION_EXAMPLES,
             Self::Vector => design::VECTOR_EXAMPLES,
+            Self::Icons => icons::ICONS_EXAMPLES,
             Self::Buttons => input::BUTTON_EXAMPLES,
             Self::Toggles => input::TOGGLE_EXAMPLES,
             Self::Sliders => input::SLIDER_EXAMPLES,
@@ -626,7 +642,8 @@ impl PageId {
             Self::Typography => "排版 字阶 行高 字体",
             Self::Fonts => "多语言 字体塑形 双向文本 曲线",
             Self::Elevation => "阴影 层级 裁剪 圆角",
-            Self::Vector => "矢量图形 路径 描边 图标",
+            Self::Vector => "矢量图形 路径 描边 曲线",
+            Self::Icons => "图标 fluent svg path 字体 符号 位图 双色 win11 系统图标 动态图标",
             Self::Buttons => "按钮 交互状态 焦点环",
             Self::Toggles => "开关 复选框 单选 分段器",
             Self::Sliders => "滑块 进度条 磁吸 区间",
@@ -2018,6 +2035,7 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::BidiSandbox => fonts::bidi_sandbox(ctx),
         DemoKind::Elevation { clipping } => design::elevation(ctx, clipping),
         DemoKind::Vector { shapes } => design::vector(ctx, shapes),
+        DemoKind::Icons { section } => icons::draw_icons(ctx, section),
         DemoKind::Buttons { icons } => input::buttons(ctx, icons),
         DemoKind::Selection { segmented } => input::selection(ctx, segmented),
         DemoKind::Sliders { progress } => input::sliders(ctx, progress),

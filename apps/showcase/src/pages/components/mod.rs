@@ -512,7 +512,9 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         }
         WidgetCatalogId::HotkeyInput => "view.add(ui_key!(\"hk\"), HotkeyInputDesc::new(rect));",
         WidgetCatalogId::HoverCard => "view.add(ui_key!(\"hc\"), HoverCardDesc::new(rect));",
-        WidgetCatalogId::FontIcon => "view.add(ui_key!(\"ic\"), IconDesc::new(rect, icon_name));",
+        WidgetCatalogId::FontIcon => {
+            "let desc = FontIconDesc::new(rect, \"\\u{E71D}\").with_fallback(FluentIcon::AllApps);"
+        }
         WidgetCatalogId::Image => "view.add(ui_key!(\"img\"), ImageDesc::new(rect, asset_id));",
         WidgetCatalogId::LoadingOverlay => {
             "view.add(ui_key!(\"lo\"), LoadingOverlayDesc::new(rect));"

@@ -1289,38 +1289,21 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 size,
                 size,
             );
-            let desc = IconDesc::new(icon_r, 1, tint);
-            let mut out = emit_icon(node, &desc, state);
-            let fg = if disabled { Token::TEXT_DISABLED } else { tint };
-            out.primitives.push(outlined(
+            let desc = unbound_widgets::FontIconDesc::new(icon_r, "\u{E71D}")
+                .with_font_size(size * 0.72)
+                .with_fallback(unbound_icons::FluentIcon::AllApps);
+            let mut out =
+                unbound_widgets::emit_font_icon_with_shaper(node, &desc, state, |t, p, s| {
+                    ctx.canvas.shape(t, p, s)
+                });
+            let opts = unbound_icons::IconRenderOptions::new(tint)
+                .with_size(size * 0.72)
+                .with_disabled(disabled)
+                .with_z(102);
+            ctx.canvas.icon(
                 icon_r,
-                8.0,
-                Token::SURFACE_SUNKEN,
-                fg,
-                1.0,
-                0.0,
-                desc.z,
-            ));
-            let cx = icon_r.center().x;
-            let cy = icon_r.center().y;
-            let s = size / 32.0;
-            curve_stroke(
-                [cx - 6.0 * s, cy],
-                [cx - 1.5 * s, cy + 5.0 * s],
-                2.0,
-                fg,
-                desc.z + 1,
-                &mut out.primitives,
-                &mut out.payloads,
-            );
-            curve_stroke(
-                [cx - 1.5 * s, cy + 5.0 * s],
-                [cx + 6.5 * s, cy - 4.5 * s],
-                2.0,
-                fg,
-                desc.z + 1,
-                &mut out.primitives,
-                &mut out.payloads,
+                &unbound_icons::IconSource::Font(desc.source.clone()),
+                opts,
             );
             let cap = format!("FontIcon · {}px · {tint_name}", size.round() as u32);
             let (cap_g, _) = ctx.canvas.layout_text(
@@ -1576,10 +1559,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 side,
                 side,
             );
-            let desc = SymbolIconDesc::new(icon_r, glyph).with_font_size(font_size);
+            let sym_enum = match seg_idx(ctx, 0) % 4 {
+                0 => unbound_icons::Symbol::Settings,
+                1 => unbound_icons::Symbol::Search,
+                2 => unbound_icons::Symbol::Home,
+                _ => unbound_icons::Symbol::Star,
+            };
+            let desc = SymbolIconDesc::from_symbol(icon_r, sym_enum).with_font_size(font_size);
+            let _ = glyph;
             let mut out = emit_symbol_icon_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
             });
+            ctx.canvas.icon(
+                icon_r,
+                &unbound_icons::IconSource::Symbol(
+                    unbound_icons::SymbolIconSource::new(sym_enum).with_font_size(font_size),
+                ),
+                unbound_icons::IconRenderOptions::new(Token::TEXT_PRIMARY)
+                    .with_size(font_size)
+                    .with_disabled(disabled)
+                    .with_z(102),
+            );
             let cap = format!("{name} ({code}) · {}px", font_size.round() as u32);
             let (cap_g, _) = ctx.canvas.layout_text(
                 &cap,

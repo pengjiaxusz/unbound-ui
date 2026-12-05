@@ -22,6 +22,7 @@ unbound-app.workspace = true
 unbound-workspace.workspace = true
 unbound-theme.workspace = true
 unbound-widgets.workspace = true
+unbound-icons.workspace = true
 unbound-text = { workspace = true, features = ["full"] }
 unbound-vector.workspace = true
 unbound-platform.workspace = true

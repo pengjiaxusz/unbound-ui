@@ -980,6 +980,62 @@ impl<'a> Canvas<'a> {
     }
 
     /// 在场景空间中绘制已在别处完成布局的字形。
+
+    /// 使用统一图标渲染管线（ADR-0078）在 `rect` 内绘制任意 [`unbound_icons::IconSource`]。
+    pub fn icon(
+        &mut self,
+        rect: Rect,
+        source: &unbound_icons::IconSource,
+        mut options: unbound_icons::IconRenderOptions,
+    ) {
+        let mut out = WidgetOutput::default();
+        options.z = 0;
+        let scale = self.labels.raster_scale();
+        let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
+            unbound_platform::extract_system_icon_rgba(kind, phys)
+        };
+        unbound_widgets::emit_icon_source(
+            source,
+            rect,
+            options,
+            scale,
+            &mut self.labels.icon_atlas,
+            Some(&extractor),
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+        self.control_output(0, &out);
+    }
+
+    /// 强制跳过平台系统图标提取回调，用于演示非 Windows 确定性矢量回退效果。
+    pub fn icon_fallback_only(
+        &mut self,
+        rect: Rect,
+        source: &unbound_icons::IconSource,
+        mut options: unbound_icons::IconRenderOptions,
+    ) {
+        let mut out = WidgetOutput::default();
+        options.z = 0;
+        let scale = self.labels.raster_scale();
+        unbound_widgets::emit_icon_source(
+            source,
+            rect,
+            options,
+            scale,
+            &mut self.labels.icon_atlas,
+            None,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+        self.control_output(0, &out);
+    }
+
+    /// 读取当前窗口图标图集的运行期统计快照。
+    #[must_use]
+    pub fn icon_atlas_stats(&self) -> unbound_icons::IconAtlasStats {
+        self.labels.icon_atlas.stats()
+    }
+
     pub fn glyphs(&mut self, quads: &[GlyphQuad], color: u16) {
         let z = self.next_z();
         let start = self.scene.primitives.len();

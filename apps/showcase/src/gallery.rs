@@ -481,6 +481,10 @@ impl TextMetrics {
 pub struct Labels {
     /// 字形缓存。
     pub cache: GlyphCache,
+    /// 每窗隔离的物理像素图标图集（ADR-0078）。
+    pub icon_atlas: unbound_icons::IconAtlas,
+    /// 图标图集帧代际计数。
+    icon_frame: u64,
     /// 塑形引擎。
     pub engine: TextEngine,
     /// 每个逻辑单位覆盖的图集纹素数。
@@ -499,6 +503,8 @@ impl Labels {
     pub fn new() -> Self {
         Self {
             cache: GlyphCache::new(),
+            icon_atlas: unbound_icons::IconAtlas::new(),
+            icon_frame: 0,
             engine: TextEngine::new(),
             raster_scale: 1.0,
             prewarmed: None,
@@ -526,6 +532,12 @@ impl Labels {
     #[must_use]
     pub fn raster_scale(&self) -> f32 {
         self.raster_scale
+    }
+
+    /// 推进图标图集帧时钟（供每帧渲染前调用）。
+    pub fn begin_icon_frame(&mut self) {
+        self.icon_frame = self.icon_frame.saturating_add(1);
+        self.icon_atlas.begin_frame(self.icon_frame);
     }
 
     /// 使运行段在 `rect` 内居中的原点。
