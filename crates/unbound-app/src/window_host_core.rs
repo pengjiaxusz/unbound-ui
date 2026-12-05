@@ -25,7 +25,6 @@ use unbound_gpu::surface::{Surface, Swapchain};
 use unbound_gpu::swapchain::CompositeAlphaMode;
 use unbound_gpu::{ManagedExternalTextureDesc, Renderer};
 use unbound_input::PointerButton;
-use unbound_platform::backend::PlatformWindow;
 use unbound_platform::win32_frame::FrameHitMetrics;
 use unbound_platform::window::{Modifiers, MouseButton, PlatformKey, PlatformState, SurfaceAlpha};
 use unbound_platform::{FramePacer, NativeWindow};
@@ -1351,9 +1350,15 @@ mod tests {
 
             // 休眠态跳帧并标记挂起，恢复可见后首帧返回 resumed = true 并全量失效。
             pacer.set_minimized(true);
-            assert_eq!(lifecycle.should_skip_frame_for_throttle(&pacer), (true, false));
+            assert_eq!(
+                lifecycle.should_skip_frame_for_throttle(&pacer),
+                (true, false)
+            );
             pacer.set_minimized(false);
-            assert_eq!(lifecycle.should_skip_frame_for_throttle(&pacer), (false, true));
+            assert_eq!(
+                lifecycle.should_skip_frame_for_throttle(&pacer),
+                (false, true)
+            );
             assert_eq!(lifecycle.should_skip_frame_for_throttle(&pacer), (false, false));
         }
         assert!(!was_suspended);

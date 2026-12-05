@@ -83,7 +83,6 @@ where
     }
 }
 
-
 fn platform_window_id(window: &NativeWindow) -> WindowId {
     WindowId(window.id().0 as u64)
 }
@@ -501,7 +500,13 @@ impl<A: Application> WindowContext<A> {
             deferred_reveal: &mut self.deferred_reveal,
             runtime: &mut self.runtime,
         }
-        .finish_deferred_reveal(state, Some(&mut self.pacer), window, fallback, no_activate)
+        .finish_deferred_reveal(
+            state,
+            Some(&mut self.pacer),
+            window,
+            fallback,
+            no_activate,
+        )
     }
 
     /// 处理窗口可见性切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。

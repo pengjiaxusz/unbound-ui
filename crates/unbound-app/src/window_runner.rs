@@ -44,7 +44,6 @@ use crate::{
     VideoSurfaceOp,
 };
 
-
 /// 每帧开始时执行的宿主钩子；在 UI 线程上拿到运行时的可变引用。
 type FrameHook<A> = Box<dyn FnMut(&mut AppRuntime<A>) + Send>;
 
@@ -94,7 +93,6 @@ pub(crate) fn is_text_input_focused<A: Application>(runtime: &AppRuntime<A>) -> 
     }
     false
 }
-
 
 /// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（共享主窗口 `Gpu`，隐藏态 0 FPS 绝不渲染）。
 pub(crate) struct TrayMenuWindowSurface {
