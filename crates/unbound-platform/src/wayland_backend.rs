@@ -77,7 +77,7 @@ use crate::win32_window::{
 };
 use crate::window::{
     ButtonState, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformState, ScreenRect,
-    WindowConfig, apply,
+    WindowConfig, WindowRegion, apply,
 };
 
 const WAYLAND_CLIPBOARD_MIME: &str = "text/plain;charset=utf-8";
@@ -445,6 +445,11 @@ impl WaylandWindowHandle {
             id: self.shared.id,
             click_through,
         });
+    }
+
+    pub(crate) fn set_window_region(&self, region: Option<&WindowRegion>) {
+        // Wayland `xdg_toplevel` 不提供任意窗口裁剪外形接口，安全无操作。
+        let _ = region;
     }
 
     pub(crate) fn set_outer_rect(&self, rect: ScreenRect) {

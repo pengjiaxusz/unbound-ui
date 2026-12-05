@@ -1221,6 +1221,9 @@ impl<A: Application> WindowedRunner<A> {
                     window.set_always_on_top(effective);
                     self.runtime.sync_window_always_on_top(effective);
                 }
+                crate::WindowCommand::SetWindowRegion(region) => {
+                    window.set_window_region(region.as_ref());
+                }
                 crate::WindowCommand::SetFullscreen(fullscreen) => {
                     window.set_fullscreen(fullscreen);
                     self.runtime.sync_window_fullscreen(window.is_fullscreen());

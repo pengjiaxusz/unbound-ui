@@ -204,7 +204,8 @@ pub use window::{
     ButtonState, DisplayWorkArea, GhostPurpose, ImeEvent, ImeState, Modifiers, MouseButton,
     PlatformError, PlatformEvent, PlatformKey, PlatformState, ScreenRect, SurfaceAlpha,
     WindowConfig, WindowCornerPreference, WindowIcon, WindowIconFrame, WindowLaunchToken,
-    WindowPlacement, WindowPosition, apply, enumerate_monitor_work_areas, resolve_window_placement,
+    WindowPlacement, WindowPosition, WindowRegion, WindowRegionPoint, WindowRegionRect,
+    WindowRegionShape, apply, enumerate_monitor_work_areas, resolve_window_placement,
 };
 pub use windows::{WindowId, WindowRegistry, WindowSlot};
 pub use windows_build::windows_build;

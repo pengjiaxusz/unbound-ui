@@ -4323,6 +4323,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 | WindowCommand::SetOuterPosition { .. }
                 | WindowCommand::SetInnerSize { .. }
                 | WindowCommand::SetMaximized(_)
+                | WindowCommand::SetWindowRegion(_)
                 | WindowCommand::SetTaskbarProgress { .. } => {}
                 WindowCommand::BeginCrossWindowDrag {
                     source,
@@ -4987,6 +4988,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     WindowCommand::SetAlwaysOnTop(topmost) => {
                         deferred_floating.push(WindowCommand::SetWindowAlwaysOnTop { id, topmost });
+                    }
+                    WindowCommand::SetWindowRegion(region) => {
+                        window.set_window_region(region.as_ref());
                     }
                     WindowCommand::SetFullscreen(fullscreen) => {
                         window.set_fullscreen(fullscreen);

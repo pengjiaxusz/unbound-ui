@@ -19,7 +19,7 @@ use crate::floating::{
     FloatingWindowCapabilities, FullscreenStateMachine, MonitorBounds, MonitorWorkArea,
 };
 use crate::resize::Extent;
-use crate::window::{PlatformError, ScreenRect};
+use crate::window::{PlatformError, ScreenRect, WindowRegion};
 
 /// 用于从后台线程唤醒 Win32 消息循环的自定义窗口消息。
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -430,6 +430,14 @@ impl Window {
         win32::set_click_through(self.hwnd, click_through);
     }
 
+    /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
+    pub fn set_window_region(&self, region: Option<&WindowRegion>) {
+        #[cfg(windows)]
+        win32::set_window_region(self.hwnd, region);
+        #[cfg(not(windows))]
+        let _ = region;
+    }
+
     /// 运行时设置窗口外框在屏幕坐标系中的物理矩形（不激活窗口）。
     pub fn set_outer_rect(&self, rect: ScreenRect) {
         #[cfg(windows)]
@@ -681,12 +689,15 @@ pub(crate) mod win32 {
         Win32FullscreenRestore, Win32FullscreenSnapshot, Win32FullscreenTransition,
         win32_click_through_ex_style,
     };
+    use crate::window::WindowRegionShape;
     use core::ffi::c_void;
 
     use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
     use ::windows::Win32::Graphics::Gdi::{
-        ClientToScreen, EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, HMONITOR,
-        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, VREFRESH,
+        ALTERNATE, ClientToScreen, CombineRgn, CreatePolygonRgn, CreateRectRgn, DeleteObject,
+        EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, HRGN,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR, ReleaseDC, SetWindowRgn,
+        VREFRESH,
     };
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use ::windows::Win32::UI::Input::Ime::{
@@ -974,6 +985,65 @@ pub(crate) mod win32 {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+        }
+    }
+
+    /// 设置 Win32 窗口的原生 GDI 裁剪区域（`SetWindowRgn`）。
+    pub(crate) fn set_window_region(hwnd: isize, region: Option<&WindowRegion>) {
+        let hwnd = hwnd_from_isize(hwnd);
+        let Some(region) = region else {
+            unsafe {
+                let _ = SetWindowRgn(hwnd, Some(HRGN::default()), true);
+            }
+            return;
+        };
+
+        let mut combined: Option<HRGN> = None;
+        for shape in &region.shapes {
+            let next = match shape {
+                WindowRegionShape::Rect(rect) => {
+                    if rect.is_empty() {
+                        continue;
+                    }
+                    let right = rect.x.saturating_add_unsigned(rect.width);
+                    let bottom = rect.y.saturating_add_unsigned(rect.height);
+                    unsafe { CreateRectRgn(rect.x, rect.y, right, bottom) }
+                }
+                WindowRegionShape::Polygon(points) => {
+                    if points.len() < 3 {
+                        continue;
+                    }
+                    let win_points: Vec<POINT> = points
+                        .iter()
+                        .map(|pt| POINT { x: pt.x, y: pt.y })
+                        .collect();
+                    unsafe { CreatePolygonRgn(&win_points, ALTERNATE) }
+                }
+            };
+            if next.0.is_null() {
+                continue;
+            }
+            if let Some(current) = combined {
+                unsafe {
+                    let _ = CombineRgn(Some(current), Some(current), Some(next), RGN_OR);
+                    let _ = DeleteObject(HGDIOBJ(next.0));
+                }
+            } else {
+                combined = Some(next);
+            }
+        }
+
+        match combined {
+            Some(rgn) => unsafe {
+                // `SetWindowRgn` 成功时由系统接管 `HRGN` 所有权，不得再释放；
+                // 仅在返回 `0`（失败）时手动 `DeleteObject` 防止 GDI 句柄泄漏。
+                if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+                    let _ = DeleteObject(HGDIOBJ(rgn.0));
+                }
+            },
+            None => unsafe {
+                let _ = SetWindowRgn(hwnd, Some(HRGN::default()), true);
+            },
         }
     }
 

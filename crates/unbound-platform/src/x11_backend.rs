@@ -24,9 +24,10 @@ use x11rb::COPY_DEPTH_FROM_PARENT;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event as X11Event;
 use x11rb::protocol::randr::ConnectionExt as RandrConnectionExt;
+use x11rb::protocol::shape;
 use x11rb::protocol::xfixes::ConnectionExt as XfixesConnectionExt;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent, ClipOrdering,
     ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, Font, GrabMode, PropMode,
     Rectangle, SelectionNotifyEvent, Window as X11WindowId, WindowClass,
 };
@@ -53,7 +54,7 @@ use crate::win32_window::{
 };
 use crate::window::{
     ButtonState, Modifiers, MouseButton, PlatformError, PlatformEvent, PlatformState, ScreenRect,
-    WindowConfig, apply, resolve_window_placement,
+    WindowConfig, WindowRegion, WindowRegionShape, apply, resolve_window_placement,
 };
 
 const X11_CSD_RESIZE_BORDER: f64 = 8.0;
@@ -90,6 +91,10 @@ enum X11Command {
     SetClickThrough {
         window: X11WindowId,
         click_through: bool,
+    },
+    SetWindowRegion {
+        window: X11WindowId,
+        region: Option<WindowRegion>,
     },
     SetOuterPosition {
         window: X11WindowId,
@@ -432,6 +437,13 @@ impl X11WindowHandle {
         self.send(X11Command::SetClickThrough {
             window: self.shared.xid,
             click_through,
+        });
+    }
+
+    pub(crate) fn set_window_region(&self, region: Option<&WindowRegion>) {
+        self.send(X11Command::SetWindowRegion {
+            window: self.shared.xid,
+            region: region.cloned(),
         });
     }
 
@@ -1000,6 +1012,108 @@ fn set_x11_click_through(conn: &XCBConnection, window: X11WindowId, click_throug
             x11rb::NONE,
         );
     }
+}
+
+fn set_x11_window_region(
+    conn: &XCBConnection,
+    window: X11WindowId,
+    region: Option<&WindowRegion>,
+) {
+    let mut rects = Vec::new();
+    if let Some(region) = region {
+        for shape_item in &region.shapes {
+            match shape_item {
+                WindowRegionShape::Rect(rect) => {
+                    if rect.is_empty() {
+                        continue;
+                    }
+                    let x = rect.x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    let y = rect.y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    let width = rect.width.min(u32::from(u16::MAX)) as u16;
+                    let height = rect.height.min(u32::from(u16::MAX)) as u16;
+                    rects.push(Rectangle {
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
+                }
+                WindowRegionShape::Polygon(points) => {
+                    if points.len() < 3 {
+                        continue;
+                    }
+                    let mut min_x = i32::MAX;
+                    let mut min_y = i32::MAX;
+                    let mut max_x = i32::MIN;
+                    let mut max_y = i32::MIN;
+                    for pt in points {
+                        min_x = min_x.min(pt.x);
+                        min_y = min_y.min(pt.y);
+                        max_x = max_x.max(pt.x);
+                        max_y = max_y.max(pt.y);
+                    }
+                    let width = i64::from(max_x) - i64::from(min_x);
+                    let height = i64::from(max_y) - i64::from(min_y);
+                    if width <= 0 || height <= 0 {
+                        continue;
+                    }
+                    let x = min_x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    let y = min_y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    let width = width.min(i64::from(u16::MAX)) as u16;
+                    let height = height.min(i64::from(u16::MAX)) as u16;
+                    rects.push(Rectangle {
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
+                }
+            }
+        }
+    }
+
+    if rects.is_empty() {
+        let _ = shape::mask(
+            conn,
+            shape::SO::SET,
+            shape::SK::BOUNDING,
+            window,
+            0,
+            0,
+            x11rb::NONE,
+        );
+        let _ = shape::mask(
+            conn,
+            shape::SO::SET,
+            shape::SK::INPUT,
+            window,
+            0,
+            0,
+            x11rb::NONE,
+        );
+    } else {
+        let _ = shape::rectangles(
+            conn,
+            shape::SO::SET,
+            shape::SK::BOUNDING,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &rects,
+        );
+        let _ = shape::rectangles(
+            conn,
+            shape::SO::SET,
+            shape::SK::INPUT,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &rects,
+        );
+    }
+    let _ = conn.flush();
 }
 
 fn send_net_wm_moveresize(
@@ -1840,6 +1954,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     click_through,
                 } => {
                     set_x11_click_through(&conn, window, click_through);
+                }
+                X11Command::SetWindowRegion { window, region } => {
+                    set_x11_window_region(&conn, window, region.as_ref());
                 }
                 X11Command::SetOuterPosition { window, x, y } => {
                     let _ = conn.configure_window(window, &ConfigureWindowAux::new().x(x).y(y));

@@ -81,6 +81,106 @@ impl ScreenRect {
     }
 }
 
+/// 窗口裁剪区域中的物理像素矩形（相对窗口左上角）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowRegionRect {
+    /// 矩形左上角 X 坐标（物理像素）。
+    pub x: i32,
+    /// 矩形左上角 Y 坐标（物理像素）。
+    pub y: i32,
+    /// 矩形宽度（物理像素）。
+    pub width: u32,
+    /// 矩形高度（物理像素）。
+    pub height: u32,
+}
+
+impl WindowRegionRect {
+    /// 构造一个窗口裁剪区域物理矩形。
+    #[must_use]
+    pub const fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// 判断矩形面积是否为空（宽度或高度为 `0`）。
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+/// 窗口裁剪多边形的物理像素顶点坐标（相对窗口左上角）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowRegionPoint {
+    /// 顶点 X 坐标（物理像素）。
+    pub x: i32,
+    /// 顶点 Y 坐标（物理像素）。
+    pub y: i32,
+}
+
+impl WindowRegionPoint {
+    /// 构造一个窗口裁剪多边形顶点。
+    #[must_use]
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+}
+
+/// 窗口裁剪区域的单个几何图形。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowRegionShape {
+    /// 物理像素矩形。
+    Rect(WindowRegionRect),
+    /// 物理像素多边形顶点序列（至少 3 个顶点构成有效区域）。
+    Polygon(Vec<WindowRegionPoint>),
+}
+
+impl WindowRegionShape {
+    /// 判断当前图形是否为空或退化（零面积矩形或少于 3 个顶点的多边形）。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Rect(rect) => rect.is_empty(),
+            Self::Polygon(points) => points.len() < 3,
+        }
+    }
+}
+
+/// 跨平台原生窗口裁剪区域（由多个几何图形的并集构成）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowRegion {
+    /// 构成窗口可见与命中区域的几何图形列表。
+    pub shapes: Vec<WindowRegionShape>,
+}
+
+impl WindowRegion {
+    /// 从一组物理像素矩形构造窗口裁剪区域。
+    #[must_use]
+    pub fn from_rects(rects: impl IntoIterator<Item = WindowRegionRect>) -> Self {
+        Self {
+            shapes: rects.into_iter().map(WindowRegionShape::Rect).collect(),
+        }
+    }
+
+    /// 从一组几何图形构造窗口裁剪区域。
+    #[must_use]
+    pub fn from_shapes(shapes: impl IntoIterator<Item = WindowRegionShape>) -> Self {
+        Self {
+            shapes: shapes.into_iter().collect(),
+        }
+    }
+
+    /// 判断裁剪区域是否不包含任何有效图形。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.shapes.iter().all(WindowRegionShape::is_empty)
+    }
+}
+
 /// 单个显示器的可用工作区（扣除任务栏/停靠栏）物理几何与缩放因子。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DisplayWorkArea {

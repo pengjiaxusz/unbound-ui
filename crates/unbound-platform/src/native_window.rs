@@ -20,7 +20,7 @@ use crate::win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window as Win32Window,
     WindowId as NativeWindowId,
 };
-use crate::window::{PlatformError, ScreenRect, WindowIcon};
+use crate::window::{PlatformError, ScreenRect, WindowIcon, WindowRegion};
 
 /// 跨平台原生窗口内部后端分派枚举。
 pub(crate) enum NativeWindowInner {
@@ -347,6 +347,17 @@ impl NativeWindow {
             NativeWindowInner::Wayland(w) => w.set_click_through(click_through),
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
             NativeWindowInner::X11(w) => w.set_click_through(click_through),
+        }
+    }
+
+    /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
+    pub fn set_window_region(&self, region: Option<&WindowRegion>) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_window_region(region),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.set_window_region(region),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.set_window_region(region),
         }
     }
 
