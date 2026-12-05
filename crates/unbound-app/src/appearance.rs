@@ -588,7 +588,7 @@ mod tests {
             caps,
             ThemeKind::Dark,
         );
-        assert!(repeat.is_empty());
+        assert!(!repeat.has_changes());
 
         // 切换至 Tabbed：通道切换且清屏保持 0.0，同时开启失焦锁定。
         let to_tabbed = ledger.set_intent(
