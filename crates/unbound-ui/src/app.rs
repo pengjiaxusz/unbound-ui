@@ -43,6 +43,7 @@ use unbound_widgets::{ControlState, PointerPhase, UiWidget};
 
 use crate::canvas::UiCanvas;
 use crate::text::TextSystem;
+use unbound_app::icon::AppIcon;
 
 /// 交换链图像获取超时时间（1 秒）。
 const ACQUIRE_TIMEOUT_NS: u64 = 1_000_000_000;

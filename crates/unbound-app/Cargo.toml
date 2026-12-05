@@ -24,6 +24,7 @@ unbound-workspace = { workspace = true }
 unbound-world.workspace = true
 unbound-layout.workspace = true
 unbound-text.workspace = true
+unbound-icons.workspace = true
 unbound-abi.workspace = true
 unbound-asset.workspace = true
 unbound-backdrop.workspace = true
@@ -44,6 +45,7 @@ unbound-text = { workspace = true, features = ["backend-swash"] }
 
 [dev-dependencies]
 unbound-text.workspace = true
+unbound-icons.workspace = true
 unbound-vector.workspace = true
 app-guest = { path = "../app-guest" }
 png.workspace = true

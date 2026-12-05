@@ -42,6 +42,15 @@ pub use unbound_app::{
     ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
+pub use unbound_icons::{
+    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, DuotonePreset, FillRule,
+    FluentGlyphSpec, FluentIcon, FluentIconCategory, FontIconFamily, FontIconLayer, FontIconSource,
+    IconAtlas, IconAtlasFormat, IconAtlasSlot, IconAtlasStats, IconAtlasUpload, IconCacheKey,
+    IconImageData, IconLayer, IconLayerColor, IconLayerSource, IconObjectFit, IconRasterMode,
+    IconRenderOptions, IconSource, IconVariant, ImageIconSource, LayeredIconSource, LineCap,
+    LineJoin, PathIconSource, PathPaint, StockIconId, SvgColorMode, SvgData, SvgIconSource, Symbol,
+    SymbolIconSource, SystemIconKind, SystemIconSource,
+};
 pub use unbound_math::{Rect, Vec2};
 pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
 pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
