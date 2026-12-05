@@ -81,7 +81,7 @@
 | `DropDownButton` | DropDownButton | `Basic Input` | `Microsoft WinUI 3` | `ReferenceBacked` | `drop_down_button.rs` |
 | `HoverCard` | Flyout | `Dialogs & Overlays` | `Microsoft WinUI 3` | `ReferenceBacked` | `hover_card.rs` |
 | `HyperlinkButton` | HyperlinkButton | `Basic Input` | `Microsoft WinUI 3` | `ReferenceBacked` | `hyperlink_button.rs` |
-| `FontIcon` | FontIcon | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `image.rs` |
+| `FontIcon` | FontIcon | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `font_icon.rs` |
 | `Image` | Image | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `image.rs` |
 | `LoadingOverlay` | ProgressRing | `Status, Media & Scrolling` | `Microsoft WinUI 3` | `ReferenceBacked` | `spinner.rs` |
 | `MenuFlyout` | MenuFlyout | `Menus & Toolbars` | `Microsoft WinUI 3` | `ReferenceBacked` | `menu.rs` |

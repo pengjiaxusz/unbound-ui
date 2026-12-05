@@ -9,6 +9,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_icons::{DuotonePreset, FluentIcon};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -212,7 +213,107 @@ pub enum ShellIcon {
     FolderAdd,
 }
 
-/// 跨控件统一图标变体（支持内置 Fluent 几何矢量图标与外部 RGBA8 彩色纹理双通道）。
+impl ShellIcon {
+    /// 将既有 `ShellIcon` 映射为统一图标系统的 [`FluentIcon`] 语义枚举。
+    #[must_use]
+    pub const fn to_fluent(self) -> FluentIcon {
+        match self {
+            Self::Menu => FluentIcon::Menu,
+            Self::Search => FluentIcon::Search,
+            Self::Sun => FluentIcon::Sun,
+            Self::Moon => FluentIcon::Moon,
+            Self::Snap => FluentIcon::Snap,
+            Self::Chart => FluentIcon::Chart,
+            Self::Grid => FluentIcon::Grid,
+            Self::Layers => FluentIcon::Layers,
+            Self::ChevronDown => FluentIcon::ChevronDown,
+            Self::ChevronUp => FluentIcon::ChevronUp,
+            Self::Back => FluentIcon::Back,
+            Self::ChevronRight => FluentIcon::ChevronRight,
+            Self::Ellipsis => FluentIcon::Ellipsis,
+            Self::Check => FluentIcon::Check,
+            Self::Close => FluentIcon::Close,
+            Self::Plus => FluentIcon::Plus,
+            Self::Play => FluentIcon::Play,
+            Self::Undo => FluentIcon::Undo,
+            Self::Redo => FluentIcon::Redo,
+            Self::Dot => FluentIcon::Dot,
+            Self::Terminal => FluentIcon::Terminal,
+            Self::Code => FluentIcon::Code,
+            Self::Sliders => FluentIcon::Sliders,
+            Self::Bolt => FluentIcon::Bolt,
+            Self::Cpu => FluentIcon::Cpu,
+            Self::Shield => FluentIcon::Shield,
+            Self::Sparkles => FluentIcon::Sparkles,
+            Self::Eye => FluentIcon::Eye,
+            Self::Folder => FluentIcon::Folder,
+            Self::ArrowUp => FluentIcon::ArrowUp,
+            Self::ArrowDown => FluentIcon::ArrowDown,
+            Self::ArrowRight => FluentIcon::ArrowRight,
+            Self::Rocket => FluentIcon::Rocket,
+            Self::EnvVars => FluentIcon::EnvVars,
+            Self::Link => FluentIcon::Link,
+            Self::Keyboard => FluentIcon::Keyboard,
+            Self::Package => FluentIcon::Package,
+            Self::Radar => FluentIcon::Radar,
+            Self::Pulse => FluentIcon::Pulse,
+            Self::GpuChip => FluentIcon::GpuChip,
+            Self::Dashboard => FluentIcon::Dashboard,
+            Self::Beaker => FluentIcon::Beaker,
+            Self::Window => FluentIcon::Window,
+            Self::Settings => FluentIcon::Settings,
+            Self::ArrowLeft => FluentIcon::ArrowLeft,
+            Self::ChevronLeft => FluentIcon::ChevronLeft,
+            Self::ChevronsLeft => FluentIcon::ChevronsLeft,
+            Self::Refresh => FluentIcon::Refresh,
+            Self::FolderOpen => FluentIcon::FolderOpen,
+            Self::Drive => FluentIcon::Drive,
+            Self::Computer => FluentIcon::Computer,
+            Self::Desktop => FluentIcon::Desktop,
+            Self::Download => FluentIcon::Download,
+            Self::Documents => FluentIcon::Documents,
+            Self::Pictures => FluentIcon::Pictures,
+            Self::Music => FluentIcon::Music,
+            Self::Videos => FluentIcon::Videos,
+            Self::Pin => FluentIcon::Pin,
+            Self::Home => FluentIcon::Home,
+            Self::MoreHorizontal => FluentIcon::MoreHorizontal,
+            Self::Sort => FluentIcon::Sort,
+            Self::Filter => FluentIcon::Filter,
+            Self::Palette => FluentIcon::Palette,
+            Self::Cut => FluentIcon::Cut,
+            Self::Copy => FluentIcon::Copy,
+            Self::Paste => FluentIcon::Paste,
+            Self::Rename => FluentIcon::Rename,
+            Self::Share => FluentIcon::Share,
+            Self::Delete => FluentIcon::Delete,
+            Self::AddCircle => FluentIcon::AddCircle,
+            Self::PreviewPane => FluentIcon::PreviewPane,
+            Self::DetailsView => FluentIcon::DetailsView,
+            Self::LargeIconsView => FluentIcon::LargeIconsView,
+            Self::ViewOptions => FluentIcon::ViewOptions,
+            Self::Save => FluentIcon::Save,
+            Self::Calendar => FluentIcon::Calendar,
+            Self::Bold => FluentIcon::Bold,
+            Self::Star => FluentIcon::Star,
+            Self::StarFilled => FluentIcon::StarFilled,
+            Self::AllApps => FluentIcon::AllApps,
+            Self::EyeOff => FluentIcon::EyeOff,
+            Self::Lock => FluentIcon::Lock,
+            Self::Unlock => FluentIcon::Unlock,
+            Self::History => FluentIcon::History,
+            Self::Group => FluentIcon::Group,
+            Self::Ungroup => FluentIcon::Ungroup,
+            Self::RotateCw => FluentIcon::RotateCw,
+            Self::DragHandle => FluentIcon::DragHandle,
+            Self::ResetView => FluentIcon::ResetView,
+            Self::PanelLeft => FluentIcon::PanelLeft,
+            Self::FolderAdd => FluentIcon::FolderAdd,
+        }
+    }
+}
+
+/// 跨控件统一图标变体（支持内置单色矢量、Win11 风格双色语义预设与外部 RGBA8 纹理三通道）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WidgetIcon {
     /// 不渲染图标。
@@ -220,6 +321,8 @@ pub enum WidgetIcon {
     None,
     /// 框架内置 Fluent 几何矢量图标（遵循前景色令牌）。
     Vector(ShellIcon),
+    /// 框架内置双色语义预设图标（底层主前景色 + 强调层 `Token::ACCENT`，支持菜单/工具栏零额外状态渲染）。
+    Duotone(DuotonePreset),
     /// 外部 RGBA8 纹理句柄 ID 或已解析的 GPU Bindless 槽位号。
     ExternalTexture(u64),
 }
@@ -247,6 +350,14 @@ pub fn emit_widget_icon_primitives(
             emit_shell_icon_primitives(
                 shell_icon, rect, color, background, z, primitives, payloads,
             );
+        }
+        WidgetIcon::Duotone(preset) => {
+            let accent = if disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::ACCENT
+            };
+            emit_duotone_preset_primitives(preset, rect, color, accent, z, primitives, payloads);
         }
         WidgetIcon::ExternalTexture(slot) => {
             let payload_idx = payloads.len() as u32;
@@ -277,6 +388,224 @@ pub fn emit_widget_icon_primitives(
                 flags: 0,
                 _reserved: [0; 3],
             });
+        }
+    }
+}
+
+/// 以双语义令牌（主前景色 + 强调色）发射内置 Win11 风格双色预设图标图元。
+#[allow(clippy::too_many_arguments)]
+pub fn emit_duotone_preset_primitives(
+    preset: DuotonePreset,
+    rect: Rect,
+    color: Token,
+    accent: Token,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let side = rect.width().min(rect.height()).max(10.0);
+    let s = side / 16.0;
+    let c = rect.center();
+    let stroke = (1.25 * s).clamp(1.0, 1.8);
+    let z_accent = z.saturating_add(1);
+
+    match preset {
+        DuotonePreset::NavigationPane => {
+            // 外窗口圆角框（前景色）+ 左侧导航栏高亮填充条（强调色）。
+            primitives.push(outlined(
+                Rect::new(c.x - 6.5 * s, c.y - 5.2 * s, 13.0 * s, 10.4 * s),
+                1.8 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x - 5.2 * s, c.y - 3.9 * s, 3.4 * s, 7.8 * s),
+                0.8 * s,
+                accent,
+                z_accent,
+            ));
+            // 右侧两条精简内容引导线。
+            curve_stroke(
+                [c.x - 0.3 * s, c.y - 2.0 * s],
+                [c.x + 4.5 * s, c.y - 2.0 * s],
+                stroke * 0.9,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [c.x - 0.3 * s, c.y + 1.8 * s],
+                [c.x + 3.4 * s, c.y + 1.8 * s],
+                stroke * 0.9,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+        }
+        DuotonePreset::CompactView => {
+            // 外框 + 3 条紧凑高密度行标（强调色）。
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2 * s, c.y - 5.4 * s, 12.4 * s, 10.8 * s),
+                1.8 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            for dy in [-2.6_f32, 0.0, 2.6] {
+                primitives.push(surface(
+                    Rect::new(c.x - 4.2 * s, c.y + dy * s - 0.75 * s, 8.4 * s, 1.5 * s),
+                    0.75 * s,
+                    accent,
+                    z_accent,
+                ));
+            }
+        }
+        DuotonePreset::ItemCheckboxes => {
+            // 顶部高亮勾选复选框（强调色）+ 底部常规复选框与两条列表项线（前景色）。
+            primitives.push(surface(
+                Rect::new(c.x - 6.2 * s, c.y - 5.2 * s, 4.6 * s, 4.6 * s),
+                1.1 * s,
+                accent,
+                z_accent,
+            ));
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2 * s, c.y + 0.8 * s, 4.6 * s, 4.6 * s),
+                1.1 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            curve_stroke(
+                [c.x - 0.2 * s, c.y - 2.9 * s],
+                [c.x + 6.0 * s, c.y - 2.9 * s],
+                stroke,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+            curve_stroke(
+                [c.x - 0.2 * s, c.y + 3.1 * s],
+                [c.x + 6.0 * s, c.y + 3.1 * s],
+                stroke,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+        }
+        DuotonePreset::FileNameExtensions => {
+            // 文档外框（前景色）+ 右下角高亮扩展名标签胶囊（强调色）。
+            primitives.push(outlined(
+                Rect::new(c.x - 5.6 * s, c.y - 6.2 * s, 9.6 * s, 12.4 * s),
+                1.6 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x - 1.2 * s, c.y + 0.8 * s, 7.6 * s, 4.2 * s),
+                1.2 * s,
+                accent,
+                z_accent,
+            ));
+        }
+        DuotonePreset::HiddenItems => {
+            // 虚化感背景文件框（前景色）+ 前景居中强调色眼睛内核与高光点。
+            primitives.push(outlined(
+                Rect::new(c.x - 6.0 * s, c.y - 5.6 * s, 12.0 * s, 11.2 * s),
+                2.0 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            primitives.push(outlined(
+                Rect::new(c.x - 4.0 * s, c.y - 2.2 * s, 8.0 * s, 4.4 * s),
+                2.2 * s,
+                Token::NONE,
+                accent,
+                stroke,
+                0.0,
+                z_accent,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x - 1.3 * s, c.y - 1.3 * s, 2.6 * s, 2.6 * s),
+                1.3 * s,
+                accent,
+                z_accent,
+            ));
+        }
+        DuotonePreset::PreviewPane => {
+            // 主窗口圆角外框 + 右侧预览分栏强调色
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2 * s, c.y - 5.2 * s, 12.4 * s, 10.4 * s),
+                2.0 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x + 1.4 * s, c.y - 3.6 * s, 3.2 * s, 7.2 * s),
+                0.9 * s,
+                accent,
+                z_accent,
+            ));
+        }
+        DuotonePreset::DetailsPane => {
+            // 主窗口外框 + 右侧三条属性详情强调色横线
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2 * s, c.y - 5.2 * s, 12.4 * s, 10.4 * s),
+                2.0 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            for dy in [-2.0_f32, 0.0, 2.0] {
+                curve_stroke(
+                    [c.x + 1.0 * s, c.y + dy * s],
+                    [c.x + 4.4 * s, c.y + dy * s],
+                    stroke,
+                    accent,
+                    z_accent,
+                    primitives,
+                    payloads,
+                );
+            }
+        }
+        DuotonePreset::FolderAccent => {
+            // 文件夹主轮廓 + 顶部标签强调色
+            primitives.push(outlined(
+                Rect::new(c.x - 6.2 * s, c.y - 4.0 * s, 12.4 * s, 9.0 * s),
+                1.6 * s,
+                Token::NONE,
+                color,
+                stroke,
+                0.0,
+                z,
+            ));
+            primitives.push(surface(
+                Rect::new(c.x - 6.2 * s, c.y - 5.6 * s, 5.2 * s, 2.0 * s),
+                0.8 * s,
+                accent,
+                z_accent,
+            ));
         }
     }
 }
@@ -1522,65 +1851,51 @@ pub fn emit_shell_icon_primitives(
             }
         }
         ShellIcon::Refresh => {
-            // 约 290° 顺时针开口圆弧（4 段平滑二次贝塞尔曲线，右侧留出清晰缺口）+ 右上角 V 形箭头尖。
-            let p0 = [c.x + 4.42, c.y + 3.10];
-            let p1 = [c.x - 1.85, c.y + 5.07];
-            let p2 = [c.x - 5.38, c.y - 0.47];
-            let p3 = [c.x - 0.94, c.y - 5.32];
-            let p4 = [c.x + 4.42, c.y - 3.10];
-            quad_curve_stroke(
-                p0,
-                [c.x + 2.05, c.y + 6.49],
-                p1,
-                1.6,
-                color,
-                z,
-                primitives,
-                payloads,
-            );
-            quad_curve_stroke(
-                p1,
-                [c.x - 5.74, c.y + 3.66],
-                p2,
-                1.6,
-                color,
-                z,
-                primitives,
-                payloads,
-            );
-            quad_curve_stroke(
-                p2,
-                [c.x - 5.02, c.y - 4.60],
-                p3,
-                1.6,
-                color,
-                z,
-                primitives,
-                payloads,
-            );
-            quad_curve_stroke(
-                p3,
-                [c.x + 2.45, c.y - 5.92],
-                p4,
-                1.6,
+            // 随 rect 等比缩放的 280° 开口圆弧（4 段解析二次贝塞尔）+ 右上角利落箭头尖，
+            // 光学线宽按容器尺寸收敛，消除 16px 小尺寸下三段粗线在端点堆叠成糊团的缺陷。
+            let s = (rect.width().min(rect.height()).max(10.0)) / 16.0;
+            let r = 5.5 * s;
+            let thickness = (1.25 * s).clamp(1.1, 1.9);
+            let start_deg = 36.0_f32;
+            let sweep_deg = 282.0_f32;
+            let seg_deg = sweep_deg / 4.0;
+            let ctrl_r = r / (seg_deg * 0.5).to_radians().cos();
+
+            let pt = |deg: f32, rad: f32| -> [f32; 2] {
+                let a = deg.to_radians();
+                [c.x + rad * a.cos(), c.y + rad * a.sin()]
+            };
+
+            for i in 0..4 {
+                let a0 = start_deg + seg_deg * (i as f32);
+                let a1 = start_deg + seg_deg * ((i + 1) as f32);
+                let mid = (a0 + a1) * 0.5;
+                quad_curve_stroke(
+                    pt(a0, r),
+                    pt(mid, ctrl_r),
+                    pt(a1, r),
+                    thickness,
+                    color,
+                    z,
+                    primitives,
+                    payloads,
+                );
+            }
+            let tip = pt(start_deg + sweep_deg, r);
+            let wing = 3.1 * s;
+            curve_stroke(
+                [tip[0], tip[1] - wing],
+                tip,
+                thickness,
                 color,
                 z,
                 primitives,
                 payloads,
             );
             curve_stroke(
-                [c.x + 4.42, c.y - 6.30],
-                p4,
-                1.6,
-                color,
-                z,
-                primitives,
-                payloads,
-            );
-            curve_stroke(
-                [c.x + 1.20, c.y - 3.10],
-                p4,
-                1.6,
+                [tip[0] - wing, tip[1]],
+                tip,
+                thickness,
                 color,
                 z,
                 primitives,

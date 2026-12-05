@@ -9617,6 +9617,7 @@ pub struct AppRuntime<A: Application> {
     layout: LayoutEngine,
     text_engine: TextEngine,
     glyph_cache: GlyphCache,
+    icon_atlas: unbound_icons::IconAtlas,
     asset_hub: AssetHub,
     pending: Vec<PendingWidget>,
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
@@ -9815,6 +9816,7 @@ impl<A: Application> AppRuntime<A> {
             layout: LayoutEngine::new(),
             text_engine: TextEngine::new(),
             glyph_cache: GlyphCache::new(),
+            icon_atlas: unbound_icons::IconAtlas::new(),
             asset_hub: AssetHub::new(),
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
@@ -14448,6 +14450,22 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 返回当前窗口专属物理像素图标图集的可变引用（ADR-0078）。
+    pub fn icon_atlas_mut(&mut self) -> &mut unbound_icons::IconAtlas {
+        &mut self.icon_atlas
+    }
+
+    /// 返回当前窗口图标图集运行期统计快照。
+    #[must_use]
+    pub fn icon_atlas_stats(&self) -> unbound_icons::IconAtlasStats {
+        self.icon_atlas.stats()
+    }
+
+    /// 在 GPU 设备丢失重建时清空图标图集缓存。
+    pub fn clear_icon_atlas(&mut self) {
+        self.icon_atlas.clear();
+    }
+
     /// 从资产中心与字形缓存排空待上传任务。
     fn collect_atlas_uploads(&mut self) -> Vec<AtlasUpload> {
         let mut uploads = self.asset_hub.take_uploads();
@@ -14466,6 +14484,21 @@ impl<A: Application> AppRuntime<A> {
                 data: update.data,
             });
         }
+        for upload in self.icon_atlas.take_pending_uploads() {
+            let kind = match upload.format {
+                unbound_icons::IconAtlasFormat::R8 => unbound_gpu::atlas::AtlasKind::R8,
+                unbound_icons::IconAtlasFormat::Rgba8 => unbound_gpu::atlas::AtlasKind::Rgba8,
+            };
+            uploads.push(AtlasUpload {
+                kind,
+                layer: upload.layer,
+                x: upload.x,
+                y: upload.y,
+                width: upload.width,
+                height: upload.height,
+                data: upload.data,
+            });
+        }
         uploads
     }
 
@@ -14477,6 +14510,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn frame(&mut self, dt: f32) -> FrameReport {
         self.sync_devtools_context_overrides();
         self.frame_count = self.frame_count.wrapping_add(1);
+        self.icon_atlas.begin_frame(self.frame_count);
         self.advance(dt);
         // 界面语言切换会改变东亚字体族（简中 / 繁中 / 日文 / 韩文的汉字字形不同）。
         // 这里在视图构建前同步给文本引擎，并强制整帧重排——否则旧字形会留在缓存里。

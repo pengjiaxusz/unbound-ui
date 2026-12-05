@@ -5,6 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_icons::BitmapIconSource;
 use unbound_input::{HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -25,6 +26,8 @@ pub struct BitmapIconDesc {
     pub rect: Rect,
     /// 是否以单色主题前景色渲染（`ShowAsMonochrome`）。
     pub monochrome: bool,
+    /// 可选真实位图数据源（供图集/纹理管线消费）。
+    pub source: Option<BitmapIconSource>,
     /// 基础绘制顺序键。
     pub z: f32,
 }
@@ -36,6 +39,19 @@ impl BitmapIconDesc {
         Self {
             rect,
             monochrome: true,
+            source: None,
+            z: 100.0,
+        }
+    }
+
+    /// 从统一图标源 [`BitmapIconSource`] 创建位图图标描述符。
+    #[must_use]
+    pub fn from_source(rect: Rect, source: BitmapIconSource) -> Self {
+        let monochrome = source.show_as_monochrome;
+        Self {
+            rect,
+            monochrome,
+            source: Some(source),
             z: 100.0,
         }
     }

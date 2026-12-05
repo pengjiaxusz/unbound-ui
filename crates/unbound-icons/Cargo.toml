@@ -1,0 +1,19 @@
+[package]
+name = "unbound-icons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+png.workspace = true
+resvg.workspace = true
+rustc-hash.workspace = true
+tiny-skia.workspace = true
+unbound-math.workspace = true
+unbound-theme.workspace = true

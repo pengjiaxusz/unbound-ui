@@ -7,15 +7,15 @@ use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform,
     ImageChannelMask, PrimFlags, PrimType, SubElement,
 };
+use unbound_icons::{IconAtlas, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
-use unbound_widgets::{TextCtx, WidgetOutput};
+use unbound_widgets::{TextCtx, WidgetOutput, emit_icon_source_with_shaper};
 
 use crate::text::TextSystem;
 
 /// 单个应用帧的场景收集器。
-#[derive(Debug)]
 pub struct UiCanvas<'a> {
     pub(crate) primitives: Vec<GpuPrimitiveInstance>,
     pub(crate) transforms: Vec<GpuTransform>,
@@ -25,10 +25,21 @@ pub struct UiCanvas<'a> {
     next_depth: u16,
     scale: f32,
     text: &'a mut TextSystem,
+    icon_atlas: Option<&'a mut IconAtlas>,
+}
+
+impl std::fmt::Debug for UiCanvas<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiCanvas")
+            .field("primitives", &self.primitives.len())
+            .field("scale", &self.scale)
+            .field("has_icon_atlas", &self.icon_atlas.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> UiCanvas<'a> {
-    /// 创建一帧的绘图画布。
+    /// 创建一帧的绘图画布（无持久化图标图集，适用于离线单测）。
     pub fn new(text: &'a mut TextSystem, scale: f32) -> Self {
         Self {
             primitives: Vec::with_capacity(128),
@@ -39,6 +50,26 @@ impl<'a> UiCanvas<'a> {
             next_depth: 10,
             scale: if scale > 0.0 { scale } else { 1.0 },
             text,
+            icon_atlas: None,
+        }
+    }
+
+    /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（支持物理像素图标光栅化与零重光栅化缓存）。
+    pub fn with_icon_atlas(
+        text: &'a mut TextSystem,
+        icon_atlas: &'a mut IconAtlas,
+        scale: f32,
+    ) -> Self {
+        Self {
+            primitives: Vec::with_capacity(128),
+            transforms: vec![GpuTransform::IDENTITY],
+            clips: Vec::new(),
+            payloads: Vec::new(),
+            clip_stack: Vec::new(),
+            next_depth: 10,
+            scale: if scale > 0.0 { scale } else { 1.0 },
+            text,
+            icon_atlas: Some(icon_atlas),
         }
     }
 
@@ -139,6 +170,61 @@ impl<'a> UiCanvas<'a> {
             extra_payload_idx: payload_idx,
         };
         self.primitives.push(prim);
+    }
+
+    /// 在指定矩形内以统一图标管线绘制任意 [`IconSource`]（默认使用单色前景色 `color`）。
+    pub fn icon(&mut self, rect: Rect, source: &IconSource, color: Token) {
+        self.icon_with_options(rect, source, IconRenderOptions::new(color));
+    }
+
+    /// 在指定矩形内以完整 [`IconRenderOptions`] 绘制任意 [`IconSource`]（支持 8 大主流图标形态）。
+    pub fn icon_with_options(
+        &mut self,
+        rect: Rect,
+        source: &IconSource,
+        mut options: IconRenderOptions,
+    ) {
+        let z = self.alloc_depth();
+        options.z = z;
+        let clip = self.current_clip();
+        let start = self.primitives.len();
+        let scale = self.scale;
+        let text = &mut *self.text;
+        let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
+            unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
+        };
+        if let Some(atlas) = self.icon_atlas.as_deref_mut() {
+            emit_icon_source_with_shaper(
+                source,
+                rect,
+                options,
+                scale,
+                atlas,
+                Some(&extractor),
+                |glyph, origin, size| text.shape_line(glyph, origin, size, scale),
+                &mut self.primitives,
+                &mut self.payloads,
+            );
+        } else {
+            let mut local_atlas = IconAtlas::new();
+            emit_icon_source_with_shaper(
+                source,
+                rect,
+                options,
+                scale,
+                &mut local_atlas,
+                Some(&extractor),
+                |glyph, origin, size| text.shape_line(glyph, origin, size, scale),
+                &mut self.primitives,
+                &mut self.payloads,
+            );
+        }
+        let mut max_z = z;
+        for prim in &mut self.primitives[start..] {
+            prim.clip_idx = clip;
+            max_z = max_z.max(prim.depth_u16());
+        }
+        self.next_depth = max_z.saturating_add(1);
     }
 
     /// 在指定起点绘制单行文本。

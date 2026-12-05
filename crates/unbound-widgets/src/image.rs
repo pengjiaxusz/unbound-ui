@@ -1178,15 +1178,6 @@ mod tests {
         assert_eq!(output.payloads[0].p1, [0.5, 0.25]);
     }
 
-    #[test]
-    fn icon_pack_has_at_least_64_valid_svg_icons() {
-        assert!(IconId::ALL.len() >= 64);
-        let mut pack = IconPack::new();
-        for &icon in IconId::ALL {
-            let segs = pack.resolve_segments(icon, Vec2::ZERO, Vec2::new(24.0, 24.0));
-            assert!(!segs.is_empty(), "icon {icon:?} produced no segments");
-        }
-    }
 
     #[test]
     fn image_channel_mask_and_enable_alpha_encode_into_payload_flags() {

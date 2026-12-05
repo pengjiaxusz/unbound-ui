@@ -53,6 +53,7 @@ pub mod virtual_dnd;
 pub mod wayland_backend;
 pub mod wayland_logic;
 pub mod win32_frame;
+pub mod win32_icon;
 pub mod win32_window;
 pub mod window;
 pub mod windows;
@@ -221,3 +222,5 @@ pub use overlay_host::{
     OverlayWindowSpec, ScreenSleepInhibitor, TargetWindowFollower, is_rect_fully_covered,
     place_popup_in_work_area, probe_hwnd_occluded, rects_cover, should_use_popup_host,
 };
+
+pub use win32_icon::{SystemIconPixels, extract_system_icon_rgba, system_icons_available};

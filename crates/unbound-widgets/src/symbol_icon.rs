@@ -5,6 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_icons::{Symbol, SymbolIconSource};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -33,6 +34,23 @@ pub struct SymbolIconDesc {
 }
 
 impl SymbolIconDesc {
+    /// 从类型化 [`Symbol`] 枚举创建符号图标描述符。
+    #[must_use]
+    pub fn from_symbol(rect: Rect, symbol: Symbol) -> Self {
+        Self::new(rect, symbol.glyph())
+    }
+
+    /// 从统一图标源 [`SymbolIconSource`] 创建符号图标描述符。
+    #[must_use]
+    pub fn from_source(rect: Rect, source: SymbolIconSource) -> Self {
+        Self {
+            rect,
+            glyph: source.symbol.glyph().to_string(),
+            font_size: source.font_size.unwrap_or(DEFAULT_FONT_SIZE).max(1.0),
+            z: 100.0,
+        }
+    }
+
     /// 创建符号图标描述符。
     #[must_use]
     pub fn new(rect: Rect, glyph: impl Into<String>) -> Self {

@@ -19,11 +19,9 @@
 use unbound_math::{CHUNK_SIZE, Vec2};
 
 pub mod curve;
-pub mod icons;
 pub mod svg_path;
 
 pub use curve::{CurveInstance, cubic_bounds, cubic_to_instances};
-pub use icons::{FileTypeIcon, MaterialIcon};
 pub use svg_path::{SvgPath, SvgPathCache, SvgPathError, SvgSubpath, parse_svg_path};
 
 /// 每条三次曲线对应的二次段数量硬上限：既能在极端 10⁹ px 线段下

@@ -1,0 +1,1000 @@
+//! 设计指南：统一图标系统专题页（`PageId::Icons`），覆盖全部 8 大主流图标形态与平台/协议边界（ADR-0078）。
+//! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
+
+use std::sync::Arc;
+
+use unbound_icons::{
+    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, DuotonePreset, FluentIcon,
+    FluentIconCategory, FontIconSource, IconImageData, IconLayerColor, IconObjectFit,
+    IconRenderOptions, IconSource, IconVariant, ImageIconSource, PathIconSource, PathPaint,
+    StockIconId, SvgIconSource, Symbol, SymbolIconSource, SystemIconSource,
+};
+use unbound_math::Rect;
+use unbound_theme::Token;
+
+use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
+use crate::canvas::{AlignX, AlignY};
+
+pub const ICONS_INFO: PageInfo = PageInfo {
+    title: "Icons",
+    short: "Icons",
+    description: "Unified icon pipeline across all 8 mainstream icon forms: Built-in Fluent vectors, SVG (Monochrome / Multicolor / SemanticTokens), SVG Path, Font & Symbol, Bitmap & Image, Layered Duotone, Windows Runtime System Icons, and Animated Stateful Icons.",
+    crates: &["unbound-icons", "unbound-widgets", "unbound-platform"],
+    keywords: "icon fluent svg path font symbol bitmap image duotone layered system animated win11",
+};
+
+pub const ICONS_EXAMPLES: &[ExampleDef] = &[
+    // 1. 内置语义矢量图标（FluentIcon）
+    ExampleDef::new(
+        "1. Built-in Semantic Vector (FluentIcon)",
+        "MIT-licensed Fluent UI System Icons rasterized at physical pixels into isolated R8 atlas layers (56..64). Zero blurriness across 100%-250% DPI and 0 CPU re-rasterizations on theme switches.",
+        &["unbound-icons", "unbound-widgets"],
+        r#"let src = IconSource::Fluent {
+    icon: FluentIcon::Refresh,
+    variant: IconVariant::Regular,
+};
+let opts = IconRenderOptions::new(Token::TEXT_PRIMARY)
+    .with_size(20.0);
+canvas.icon(rect, &src, opts);"#,
+        "Grid of crisp built-in Fluent icons with live size, Regular/Filled variant, category filter, and disabled controls.",
+        &[
+            KnobSpec::segmented("Size", &["16px", "20px", "24px", "32px"], 1),
+            KnobSpec::segmented("Variant", &["Regular", "Filled"], 0),
+            KnobSpec::segmented("Category", &["Core", "Files", "Navigation", "Media"], 0),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 0 },
+    )
+    .with_height(320.0),
+    // 2. SVG 矢量图标（Monochrome / Multicolor / SemanticTokens）
+    ExampleDef::new(
+        "2. SVG Vector (Monochrome, Multicolor & SemanticTokens)",
+        "Pure-Rust resvg + tiny-skia physical-pixel rasterization. Monochrome uses R8 semantic tinting; Multicolor uses straight-alpha RGBA8 + 1-pass alpha bleeding (0 dark halo); SemanticTokens splits currentColor & var(--accent-color) into 2 R8 layers.",
+        &["unbound-icons"],
+        r#"let mono = IconSource::svg_mono(SVG_STAR);
+let multi = IconSource::svg_multicolor(SVG_FOLDER_COLOR);
+let sem = IconSource::Svg(SvgIconSource::semantic_static(
+    SVG_PANEL, Token::TEXT_PRIMARY, Token::ACCENT,
+));"#,
+        "Three side-by-side cards comparing Monochrome, Multicolor, and SemanticTokens SVG rendering modes.",
+        &[
+            KnobSpec::segmented("Accent", &["Accent", "Success", "Warning", "Danger"], 0),
+            KnobSpec::slider("Size", 16.0, 48.0, 4.0, 28.0, "px"),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 1 },
+    )
+    .with_height(250.0),
+    // 3. 任意矢量路径图标（PathIconSource）
+    ExampleDef::new(
+        "3. Vector Path (PathIconSource)",
+        "Zero-XML SVG path data (d + viewBox + Fill / Stroke / FillAndStroke). Ideal for custom brand marks, CAD tools, and WinUI 3 PathIcon parity.",
+        &["unbound-icons", "unbound-widgets"],
+        r#"let path = PathIconSource::new(
+    "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5",
+    Rect::new(0.0, 0.0, 24.0, 24.0),
+).with_stroke(1.75);
+canvas.icon(rect, &IconSource::Path(path), opts);"#,
+        "Interactive vector path gallery switching between Fill, Stroke, and FillAndStroke with adjustable stroke width.",
+        &[
+            KnobSpec::segmented("Paint", &["Fill", "Stroke", "Fill + Stroke"], 1),
+            KnobSpec::slider("Stroke", 1.0, 3.0, 0.25, 1.75, "px"),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 2 },
+    )
+    .with_height(230.0),
+    // 4. 字体与符号图标（SymbolIcon & FontIcon）
+    ExampleDef::new(
+        "4. Font & Symbol Icons (Segoe Fluent Icons + Fallback)",
+        "WinUI 3 SymbolIcon & FontIcon support Windows runtime Segoe Fluent Icons / Segoe MDL2 Assets (never bundled for licensing compliance) with deterministic FluentIcon fallback on Linux/macOS — zero tofu boxes.",
+        &["unbound-icons", "unbound-widgets"],
+        r#"let sym = IconSource::Symbol(
+    SymbolIconSource::new(Symbol::Settings)
+);
+let font = IconSource::Font(
+    FontIconSource::system("\u{E71D}")
+        .with_fallback(FluentIcon::AllApps)
+);"#,
+        "Row of SymbolIcon and FontIcon specimens displaying Unicode codepoints and live fallback toggle.",
+        &[
+            KnobSpec::segmented("Size", &["16px", "20px", "24px", "32px"], 1),
+            KnobSpec::toggle("Simulate Fallback", false),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 3 },
+    )
+    .with_height(240.0),
+    // 5. 位图与图像图标（BitmapIcon & ImageIcon）
+    ExampleDef::new(
+        "5. Bitmap & Image Icons (Monochrome Mask vs Full Color)",
+        "BitmapIcon supports WinUI 3 ShowAsMonochrome (extracting alpha into R8 atlas for semantic tinting), while ImageIcon always preserves full sRGB color with Nearest 1:1 sampling.",
+        &["unbound-icons", "unbound-widgets"],
+        r#"let mask = IconSource::Bitmap(
+    BitmapIconSource::inline_png(PNG_BYTES).with_monochrome(true)
+);
+let color = IconSource::Image(
+    ImageIconSource::inline_png(PNG_BYTES)
+);"#,
+        "Side-by-side comparison of BitmapIcon monochrome mask mode, BitmapIcon color mode, and ImageIcon.",
+        &[
+            KnobSpec::toggle("ShowAsMonochrome", true),
+            KnobSpec::segmented("Accent Tint", &["Text", "Accent", "Success", "Warning"], 1),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 4 },
+    )
+    .with_height(240.0),
+    // 6. 分层 / 双色语义图标（Win11 资源管理器风格 DuotonePreset）
+    ExampleDef::new(
+        "6. Layered & Duotone Icons (Win11 Explorer Menu Style)",
+        "100% legal MIT 2-layer R8 masks (Foreground + Accent) replicating Windows 11 File Explorer View menu aesthetics. Switching Accent or Theme triggers 0 CPU re-rasterizations.",
+        &["unbound-icons", "unbound-widgets"],
+        r#"let src = IconSource::duotone(DuotonePreset::NavigationPane);
+let opts = IconRenderOptions::new(Token::TEXT_PRIMARY)
+    .with_accent(Token::ACCENT);
+canvas.icon(rect, &src, opts);
+// Or in menus/buttons: WidgetIcon::Duotone(DuotonePreset::HiddenItems)"#,
+        "Interactive Windows 11 Explorer View menu preview with all 5 duotone menu items plus 3 extended presets and live zero-reraster counter.",
+        &[
+            KnobSpec::segmented("Accent", &["Accent", "Success", "Warning", "Danger"], 0),
+            KnobSpec::segmented("Size", &["16px", "20px", "24px"], 1),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 5 },
+    )
+    .with_height(330.0),
+    // 7. 平台原生运行时系统图标（Windows Win32 Shell）
+    ExampleDef::new(
+        "7. Platform Runtime System Icons (Windows Shell API)",
+        "On Windows, SHGetStockIconInfo and SHGetFileInfoW extract real OS icons at runtime (100% compliant, zero Microsoft assets bundled). Non-Windows platforms deterministically fall back to FluentIcon.",
+        &["unbound-platform", "unbound-icons"],
+        r#"let folder = IconSource::system_stock(StockIconId::Folder);
+let shield = IconSource::system_stock(StockIconId::Shield);
+let rust_file = IconSource::System(
+    SystemIconSource::file_extension(".rs")
+);"#,
+        "Gallery of OS stock icons and file-extension associations with live platform runtime status and fallback toggle.",
+        &[
+            KnobSpec::segmented("Size", &["16px", "24px", "32px"], 1),
+            KnobSpec::toggle("Simulate Non-Windows Fallback", false),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 6 },
+    )
+    .with_height(260.0),
+    // 8. 动态 / 状态矢量图标（AnimatedIconSource）
+    ExampleDef::new(
+        "8. Animated & Stateful Icons (Reduced Motion Ready)",
+        "7 built-in analytic vector animation presets with zero atlas churn at 120Hz. Respects OS Reduced Motion by snapping cleanly to static keyframes.",
+        &["unbound-icons", "unbound-widgets"],
+        r#"let spin = IconSource::animated(
+    AnimatedIconPreset::RefreshSpin,
+    progress,
+);
+let opts = IconRenderOptions::new(Token::ACCENT)
+    .with_reduced_motion(reduced_motion);"#,
+        "Row of 7 animated icon presets controlled by a live progress slider and Reduced Motion toggle.",
+        &[
+            KnobSpec::slider("Progress", 0.0, 100.0, 5.0, 35.0, "%"),
+            KnobSpec::toggle("Reduced Motion", false),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 7 },
+    )
+    .with_height(250.0),
+];
+
+const SVG_DEMO_MONO: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>"#;
+
+const SVG_DEMO_MULTI: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#F5B942" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4.1l2 2h6.9A2.5 2.5 0 0 1 21 8.5v9A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5v-11z"/><path fill="#FFD666" d="M3 9h18v8.5A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5V9z"/><circle cx="17.5" cy="15.5" r="3.2" fill="#2B88D8"/></svg>"##;
+
+const SVG_DEMO_SEMANTIC: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="5" y="6" width="5" height="12" rx="1" fill="var(--accent-color)"/><path d="M12.5 9.5h6M12.5 14h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>"#;
+
+fn pick_accent_token(idx: usize) -> Token {
+    match idx {
+        1 => Token::SUCCESS,
+        2 => Token::WARNING,
+        3 => Token::ERROR,
+        _ => Token::ACCENT,
+    }
+}
+
+/// 生成 32×32 程序化彩色徽标 RGBA8 像素，供 BitmapIcon / ImageIcon 实时演示（零外部文件依赖）。
+fn sample_badge_rgba() -> (u32, u32, Arc<[u8]>) {
+    let w = 32u32;
+    let h = 32u32;
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 - 15.5;
+            let dy = y as f32 - 15.5;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let i = ((y * w + x) * 4) as usize;
+            if dist <= 13.5 {
+                let aa = (13.5 - dist).clamp(0.0, 1.0);
+                // 中心菱形高光 + 渐变底色。
+                let in_star = dx.abs() + dy.abs() <= 6.5;
+                if in_star {
+                    px[i] = 255;
+                    px[i + 1] = 244;
+                    px[i + 2] = 214;
+                    px[i + 3] = (aa * 255.0) as u8;
+                } else {
+                    px[i] = (46 + x * 5).min(255) as u8;
+                    px[i + 1] = (128 + y * 3).min(255) as u8;
+                    px[i + 2] = 235;
+                    px[i + 3] = (aa * 255.0) as u8;
+                }
+            }
+        }
+    }
+    (w, h, Arc::from(px))
+}
+
+/// 渲染 `PageId::Icons` 全部 8 个交互式专题卡片。
+pub fn draw_icons(ctx: &mut DemoCtx<'_, '_>, section: u8) {
+    ctx.canvas.labels.begin_icon_frame();
+    match section {
+        0 => draw_section_fluent(ctx),
+        1 => draw_section_svg(ctx),
+        2 => draw_section_path(ctx),
+        3 => draw_section_font_symbol(ctx),
+        4 => draw_section_bitmap_image(ctx),
+        5 => draw_section_duotone(ctx),
+        6 => draw_section_system(ctx),
+        _ => draw_section_animated(ctx),
+    }
+}
+
+fn draw_section_fluent(ctx: &mut DemoCtx<'_, '_>) {
+    let size_idx = ctx.knob(0).round() as usize;
+    let size = [16.0_f32, 20.0, 24.0, 32.0][size_idx.min(3)];
+    let variant = if ctx.knob(1).round() as usize == 1 {
+        IconVariant::Filled
+    } else {
+        IconVariant::Regular
+    };
+    let cat_idx = ctx.knob(2).round() as usize;
+    let disabled = ctx.knob(3) > 0.5;
+
+    let icons: &[FluentIcon] = match cat_idx {
+        1 => &[
+            FluentIcon::Folder,
+            FluentIcon::FolderOpen,
+            FluentIcon::FolderAdd,
+            FluentIcon::File,
+            FluentIcon::FileCode,
+            FluentIcon::FileText,
+            FluentIcon::Drive,
+            FluentIcon::Computer,
+            FluentIcon::Desktop,
+            FluentIcon::Download,
+            FluentIcon::Documents,
+            FluentIcon::Pictures,
+        ],
+        2 => &[
+            FluentIcon::Home,
+            FluentIcon::Back,
+            FluentIcon::ArrowLeft,
+            FluentIcon::ArrowRight,
+            FluentIcon::ArrowUp,
+            FluentIcon::ArrowDown,
+            FluentIcon::ChevronLeft,
+            FluentIcon::ChevronRight,
+            FluentIcon::ChevronUp,
+            FluentIcon::ChevronDown,
+            FluentIcon::PanelLeft,
+            FluentIcon::PreviewPane,
+        ],
+        3 => &[
+            FluentIcon::Play,
+            FluentIcon::Pause,
+            FluentIcon::Stop,
+            FluentIcon::Music,
+            FluentIcon::Videos,
+            FluentIcon::Image,
+            FluentIcon::Audio,
+            FluentIcon::Eye,
+            FluentIcon::EyeOff,
+            FluentIcon::Sparkles,
+            FluentIcon::Star,
+            FluentIcon::StarFilled,
+        ],
+        _ => &[
+            FluentIcon::Refresh,
+            FluentIcon::Search,
+            FluentIcon::Settings,
+            FluentIcon::Menu,
+            FluentIcon::Plus,
+            FluentIcon::Check,
+            FluentIcon::Close,
+            FluentIcon::Edit,
+            FluentIcon::Copy,
+            FluentIcon::Delete,
+            FluentIcon::Pin,
+            FluentIcon::Shield,
+        ],
+    };
+
+    let area = ctx.rect;
+    let cols = 6usize;
+    let gap = 10.0;
+    let cell_w = ((area.width() - gap * (cols as f32 - 1.0)) / cols as f32).max(80.0);
+    let cell_h = 92.0;
+
+    let opts = IconRenderOptions::new(Token::TEXT_PRIMARY)
+        .with_size(size)
+        .with_disabled(disabled);
+
+    for (idx, &ic) in icons.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let x = area.origin.x + col as f32 * (cell_w + gap);
+        let y = area.origin.y + row as f32 * (cell_h + gap);
+        let card = Rect::new(x, y, cell_w, cell_h);
+        ctx.canvas.rect(
+            card,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.stroke(card, 8.0, ctx.canvas.palette.border, 1.0);
+
+        let icon_box = Rect::new(x, y + 12.0, cell_w, 44.0);
+        ctx.canvas
+            .icon(icon_box, &IconSource::Fluent { icon: ic, variant }, opts);
+        ctx.canvas.text(
+            ic.name(),
+            Rect::new(x + 4.0, y + 60.0, cell_w - 8.0, 22.0),
+            11.0,
+            ctx.canvas.palette.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    let stats = ctx.canvas.icon_atlas_stats();
+    let total_cats = FluentIconCategory::ALL.len();
+    let footer = format!(
+        "Catalog: {} FluentIcon variants ({total_cats} categories) | Scale: {:.2}x | Atlas R8 slots: {} | Rasterizations: {} | Cache hits: {}",
+        FluentIcon::ALL.len(),
+        ctx.canvas.labels.raster_scale(),
+        stats.r8_entries,
+        stats.rasterizations,
+        stats.cache_hits
+    );
+    ctx.canvas.text(
+        &footer,
+        Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
+        11.5,
+        ctx.canvas.palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+}
+
+fn draw_section_svg(ctx: &mut DemoCtx<'_, '_>) {
+    let accent = pick_accent_token(ctx.knob(0).round() as usize);
+    let size = ctx.knob(1).clamp(16.0, 48.0);
+    let disabled = ctx.knob(2) > 0.5;
+
+    let area = ctx.rect;
+    let gap = 14.0;
+    let card_w = ((area.width() - gap * 2.0) / 3.0).max(120.0);
+    let card_h = 185.0;
+
+    let cards: [(&str, &str, IconSource); 3] = [
+        (
+            "Monochrome (R8)",
+            "Semantic Token tinting, 0 re-raster",
+            IconSource::svg_mono(SVG_DEMO_MONO),
+        ),
+        (
+            "Multicolor (RGBA8)",
+            "Straight alpha + 1-pass bleeding",
+            IconSource::svg_multicolor(SVG_DEMO_MULTI),
+        ),
+        (
+            "SemanticTokens (2x R8)",
+            "currentColor + var(--accent-color)",
+            IconSource::Svg(SvgIconSource::semantic_static(
+                SVG_DEMO_SEMANTIC,
+                Token::TEXT_PRIMARY,
+                accent,
+            )),
+        ),
+    ];
+
+    let opts = IconRenderOptions::new(Token::TEXT_PRIMARY)
+        .with_accent(accent)
+        .with_size(size)
+        .with_disabled(disabled);
+
+    for (i, (title, subtitle, src)) in cards.iter().enumerate() {
+        let x = area.origin.x + i as f32 * (card_w + gap);
+        let y = area.origin.y + 8.0;
+        let card = Rect::new(x, y, card_w, card_h);
+        ctx.canvas.rect(
+            card,
+            10.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas
+            .stroke(card, 10.0, ctx.canvas.palette.border, 1.0);
+        ctx.canvas
+            .icon(Rect::new(x, y + 22.0, card_w, 80.0), src, opts);
+        ctx.canvas.text(
+            title,
+            Rect::new(x + 12.0, y + 114.0, card_w - 24.0, 24.0),
+            13.0,
+            ctx.canvas.palette.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            subtitle,
+            Rect::new(x + 12.0, y + 142.0, card_w - 24.0, 24.0),
+            11.0,
+            ctx.canvas.palette.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+}
+
+fn draw_section_path(ctx: &mut DemoCtx<'_, '_>) {
+    let paint_idx = ctx.knob(0).round() as usize;
+    let stroke_w = ctx.knob(1).clamp(1.0, 3.0);
+    let disabled = ctx.knob(2) > 0.5;
+
+    let paint = match paint_idx {
+        0 => PathPaint::Fill {
+            fill_rule: unbound_icons::FillRule::NonZero,
+        },
+        2 => PathPaint::FillAndStroke {
+            fill_rule: unbound_icons::FillRule::NonZero,
+            stroke_width: stroke_w,
+            cap: unbound_icons::LineCap::Round,
+            join: unbound_icons::LineJoin::Round,
+        },
+        _ => PathPaint::Stroke {
+            width: stroke_w,
+            cap: unbound_icons::LineCap::Round,
+            join: unbound_icons::LineJoin::Round,
+        },
+    };
+
+    let paths = [
+        (
+            "Layers Stack",
+            "M12 3L2 8l10 5 10-5-10-5zM2 13l10 5 10-5M2 18l10 5 10-5",
+        ),
+        ("Lightning Bolt", "M13 2L4 14h7l-1 8 9-12h-7l1-8z"),
+        ("Diamond Gem", "M6 3h12l4 6-10 12L2 9l4-6z"),
+        ("Hexagon Node", "M12 2l8.5 5v10L12 22l-8.5-5V7L12 2z"),
+    ];
+
+    let area = ctx.rect;
+    let gap = 12.0;
+    let card_w = ((area.width() - gap * 3.0) / 4.0).max(110.0);
+    let card_h = 165.0;
+    let vb = Rect::new(0.0, 0.0, 24.0, 24.0);
+    let opts = IconRenderOptions::new(Token::ACCENT)
+        .with_size(32.0)
+        .with_disabled(disabled);
+
+    for (i, (label, d)) in paths.iter().enumerate() {
+        let x = area.origin.x + i as f32 * (card_w + gap);
+        let y = area.origin.y + 10.0;
+        let card = Rect::new(x, y, card_w, card_h);
+        ctx.canvas.rect(
+            card,
+            10.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas
+            .stroke(card, 10.0, ctx.canvas.palette.border, 1.0);
+        let src = IconSource::Path(PathIconSource::new(d, vb).with_paint(paint));
+        ctx.canvas
+            .icon(Rect::new(x, y + 24.0, card_w, 72.0), &src, opts);
+        ctx.canvas.text(
+            label,
+            Rect::new(x + 8.0, y + 112.0, card_w - 16.0, 24.0),
+            12.0,
+            ctx.canvas.palette.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+}
+
+fn draw_section_font_symbol(ctx: &mut DemoCtx<'_, '_>) {
+    let size_idx = ctx.knob(0).round() as usize;
+    let size = [16.0_f32, 20.0, 24.0, 32.0][size_idx.min(3)];
+    let force_fallback = ctx.knob(1) > 0.5;
+    let disabled = ctx.knob(2) > 0.5;
+
+    let symbols = [
+        ("Settings", Symbol::Settings),
+        ("Home", Symbol::Home),
+        ("Refresh", Symbol::Refresh),
+        ("Folder", Symbol::Folder),
+        ("Search", Symbol::Search),
+        ("AllApps", Symbol::AllApps),
+    ];
+
+    let area = ctx.rect;
+    let gap = 10.0;
+    let card_w = ((area.width() - gap * 5.0) / 6.0).max(86.0);
+    let card_h = 132.0;
+    let opts = IconRenderOptions::new(Token::TEXT_PRIMARY)
+        .with_size(size)
+        .with_disabled(disabled);
+
+    for (i, (name, sym)) in symbols.iter().enumerate() {
+        let x = area.origin.x + i as f32 * (card_w + gap);
+        let y = area.origin.y + 10.0;
+        let card = Rect::new(x, y, card_w, card_h);
+        ctx.canvas.rect(
+            card,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.stroke(card, 8.0, ctx.canvas.palette.border, 1.0);
+
+        let src = if force_fallback {
+            IconSource::fluent(sym.fallback_fluent())
+        } else {
+            IconSource::Symbol(SymbolIconSource::new(*sym).with_font_size(size))
+        };
+        ctx.canvas
+            .icon(Rect::new(x, y + 16.0, card_w, 52.0), &src, opts);
+        ctx.canvas.text(
+            name,
+            Rect::new(x + 4.0, y + 76.0, card_w - 8.0, 20.0),
+            11.5,
+            ctx.canvas.palette.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            sym.codepoint_label(),
+            Rect::new(x + 4.0, y + 98.0, card_w - 8.0, 18.0),
+            10.5,
+            ctx.canvas.palette.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    let font_sample = IconSource::Font(
+        FontIconSource::system("\u{E71D}")
+            .with_fallback(FluentIcon::AllApps)
+            .with_overlay("\u{E73E}", IconLayerColor::Accent),
+    );
+    ctx.canvas.icon(
+        Rect::new(area.origin.x, area.origin.y + 158.0, 24.0, 24.0),
+        &font_sample,
+        opts,
+    );
+    let status = if force_fallback || !cfg!(windows) {
+        "Active mode: Deterministic FluentIcon fallback (zero tofu boxes on Linux/macOS or missing system font)"
+    } else {
+        "Active mode: Windows runtime system symbol font with automatic FluentIcon fallback"
+    };
+    ctx.canvas.text(
+        status,
+        Rect::new(
+            area.origin.x + 34.0,
+            area.origin.y + 158.0,
+            area.width() - 34.0,
+            24.0,
+        ),
+        11.5,
+        ctx.canvas.palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+}
+
+fn draw_section_bitmap_image(ctx: &mut DemoCtx<'_, '_>) {
+    let mono = ctx.knob(0) > 0.5;
+    let tint_idx = ctx.knob(1).round() as usize;
+    let disabled = ctx.knob(2) > 0.5;
+
+    let tint = match tint_idx {
+        0 => Token::TEXT_PRIMARY,
+        2 => Token::SUCCESS,
+        3 => Token::WARNING,
+        _ => Token::ACCENT,
+    };
+
+    let (w, h, pixels) = sample_badge_rgba();
+    let data = IconImageData::InlineRgba {
+        width: w,
+        height: h,
+        pixels,
+    };
+
+    let bmp_src = IconSource::Bitmap(BitmapIconSource {
+        data: data.clone(),
+        show_as_monochrome: mono,
+    });
+    let img_src = IconSource::Image(ImageIconSource {
+        data,
+        fit: IconObjectFit::Contain,
+    });
+
+    let area = ctx.rect;
+    let gap = 16.0;
+    let card_w = ((area.width() - gap) * 0.5).max(160.0);
+    let card_h = 178.0;
+    let opts = IconRenderOptions::new(tint)
+        .with_size(40.0)
+        .with_disabled(disabled);
+
+    let items = [
+        (
+            "BitmapIcon",
+            if mono {
+                "ShowAsMonochrome = true (R8 Alpha Mask tinted by Token)"
+            } else {
+                "ShowAsMonochrome = false (RGBA8 straight alpha)"
+            },
+            bmp_src,
+        ),
+        (
+            "ImageIcon",
+            "Always preserves full sRGB color (Nearest 1:1)",
+            img_src,
+        ),
+    ];
+
+    for (i, (title, sub, src)) in items.iter().enumerate() {
+        let x = area.origin.x + i as f32 * (card_w + gap);
+        let y = area.origin.y + 10.0;
+        let card = Rect::new(x, y, card_w, card_h);
+        ctx.canvas.rect(
+            card,
+            10.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas
+            .stroke(card, 10.0, ctx.canvas.palette.border, 1.0);
+        ctx.canvas
+            .icon(Rect::new(x, y + 20.0, card_w, 72.0), src, opts);
+        ctx.canvas.text(
+            title,
+            Rect::new(x + 12.0, y + 104.0, card_w - 24.0, 24.0),
+            13.5,
+            ctx.canvas.palette.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+        ctx.canvas.text(
+            sub,
+            Rect::new(x + 12.0, y + 132.0, card_w - 24.0, 24.0),
+            11.0,
+            ctx.canvas.palette.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+}
+
+fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
+    let accent = pick_accent_token(ctx.knob(0).round() as usize);
+    let size_idx = ctx.knob(1).round() as usize;
+    let size = [16.0_f32, 20.0, 24.0][size_idx.min(2)];
+    let disabled = ctx.knob(2) > 0.5;
+
+    let area = ctx.rect;
+    let left_w = (area.width() * 0.46).clamp(220.0, 320.0);
+    let menu_card = Rect::new(area.origin.x, area.origin.y + 6.0, left_w, 250.0);
+    ctx.canvas.rect(
+        menu_card,
+        10.0,
+        ctx.canvas.palette.surface,
+        ctx.canvas.palette.border,
+        1.0,
+        0.0,
+    );
+    ctx.canvas
+        .stroke(menu_card, 10.0, ctx.canvas.palette.border, 1.0);
+
+    ctx.canvas.text(
+        "Win11 Explorer View Menu (MIT 2-Layer R8)",
+        Rect::new(
+            menu_card.origin.x + 14.0,
+            menu_card.origin.y + 10.0,
+            left_w - 28.0,
+            22.0,
+        ),
+        11.5,
+        ctx.canvas.palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    let menu_rows = [
+        (
+            DuotonePreset::NavigationPane,
+            "Navigation pane / 导航窗格",
+            true,
+        ),
+        (DuotonePreset::CompactView, "Compact view / 紧凑视图", false),
+        (
+            DuotonePreset::ItemCheckboxes,
+            "Item check boxes / 项目复选框",
+            false,
+        ),
+        (
+            DuotonePreset::FileNameExtensions,
+            "File name extensions / 文件扩展名",
+            true,
+        ),
+        (
+            DuotonePreset::HiddenItems,
+            "Hidden items / 隐藏的项目",
+            true,
+        ),
+    ];
+
+    let opts = IconRenderOptions::new(Token::TEXT_PRIMARY)
+        .with_accent(accent)
+        .with_size(size)
+        .with_disabled(disabled);
+
+    for (idx, (preset, label, checked)) in menu_rows.iter().enumerate() {
+        let row_y = menu_card.origin.y + 40.0 + idx as f32 * 40.0;
+        let row_r = Rect::new(menu_card.origin.x + 8.0, row_y, left_w - 16.0, 34.0);
+        if *checked {
+            ctx.canvas
+                .rect_faded(row_r, 6.0, ctx.canvas.palette.primary, 0.10);
+        }
+        ctx.canvas.icon(
+            Rect::new(row_r.origin.x + 10.0, row_r.origin.y + 5.0, 24.0, 24.0),
+            &IconSource::duotone(*preset),
+            opts,
+        );
+        ctx.canvas.text(
+            label,
+            Rect::new(
+                row_r.origin.x + 42.0,
+                row_r.origin.y,
+                row_r.width() - 50.0,
+                34.0,
+            ),
+            12.5,
+            if disabled {
+                ctx.canvas.palette.text_muted
+            } else {
+                ctx.canvas.palette.text
+            },
+            AlignX::Start,
+            AlignY::Center,
+        );
+    }
+
+    // 右侧展示全部 8 个双色预设卡片 + 零重光栅化实时计数。
+    let right_x = menu_card.max().x + 16.0;
+    let right_w = (area.max().x - right_x).max(180.0);
+    let cols = 4usize;
+    let gap = 10.0;
+    let cell_w = ((right_w - gap * (cols as f32 - 1.0)) / cols as f32).max(60.0);
+    let cell_h = 114.0;
+    for (idx, &preset) in DuotonePreset::ALL.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cx = right_x + col as f32 * (cell_w + gap);
+        let cy = area.origin.y + 6.0 + row as f32 * (cell_h + gap);
+        let tile = Rect::new(cx, cy, cell_w, cell_h);
+        ctx.canvas.rect(
+            tile,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.stroke(tile, 8.0, ctx.canvas.palette.border, 1.0);
+        ctx.canvas.icon(
+            Rect::new(cx, cy + 16.0, cell_w, 48.0),
+            &IconSource::duotone(preset),
+            opts,
+        );
+        ctx.canvas.text(
+            preset.name(),
+            Rect::new(cx + 4.0, cy + 72.0, cell_w - 8.0, 30.0),
+            10.5,
+            ctx.canvas.palette.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    let stats = ctx.canvas.icon_atlas_stats();
+    let proof = format!(
+        "Zero-reraster proof: switch Accent above -> R8 rasterizations stays at {} (cache hits: {})",
+        stats.rasterizations, stats.cache_hits
+    );
+    ctx.canvas.text(
+        &proof,
+        Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
+        11.5,
+        ctx.canvas.palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+}
+
+fn draw_section_system(ctx: &mut DemoCtx<'_, '_>) {
+    let size_idx = ctx.knob(0).round() as usize;
+    let size = [16.0_f32, 24.0, 32.0][size_idx.min(2)];
+    let simulate_fallback = ctx.knob(1) > 0.5;
+    let disabled = ctx.knob(2) > 0.5;
+
+    let items: [(&str, IconSource); 8] = [
+        ("Folder", IconSource::system_stock(StockIconId::Folder)),
+        ("Shield", IconSource::system_stock(StockIconId::Shield)),
+        ("Drive", IconSource::system_stock(StockIconId::DriveFixed)),
+        (
+            "Recycle",
+            IconSource::system_stock(StockIconId::RecyclerFull),
+        ),
+        ("Settings", IconSource::system_stock(StockIconId::Settings)),
+        (
+            ".rs",
+            IconSource::System(SystemIconSource::file_extension(".rs")),
+        ),
+        (
+            ".pdf",
+            IconSource::System(SystemIconSource::file_extension(".pdf")),
+        ),
+        (
+            ".zip",
+            IconSource::System(SystemIconSource::file_extension(".zip")),
+        ),
+    ];
+
+    let area = ctx.rect;
+    let gap = 10.0;
+    let cols = 8usize;
+    let card_w = ((area.width() - gap * (cols as f32 - 1.0)) / cols as f32).max(68.0);
+    let card_h = 128.0;
+    let opts = IconRenderOptions::new(Token::TEXT_PRIMARY)
+        .with_size(size)
+        .with_disabled(disabled);
+
+    for (i, (label, src)) in items.iter().enumerate() {
+        let x = area.origin.x + i as f32 * (card_w + gap);
+        let y = area.origin.y + 12.0;
+        let card = Rect::new(x, y, card_w, card_h);
+        ctx.canvas.rect(
+            card,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.stroke(card, 8.0, ctx.canvas.palette.border, 1.0);
+        let icon_r = Rect::new(x, y + 18.0, card_w, 56.0);
+        if simulate_fallback {
+            ctx.canvas.icon_fallback_only(icon_r, src, opts);
+        } else {
+            ctx.canvas.icon(icon_r, src, opts);
+        }
+        ctx.canvas.text(
+            label,
+            Rect::new(x + 4.0, y + 84.0, card_w - 8.0, 24.0),
+            11.5,
+            ctx.canvas.palette.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    let badge = if unbound_platform::system_icons_available() && !simulate_fallback {
+        "Platform status: Windows Win32 Shell live extraction (SHGetStockIconInfo / SHGetFileInfoW) — 0 static OS assets bundled"
+    } else {
+        "Platform status: Deterministic FluentIcon fallback active (safe on Linux/macOS and headless CI)"
+    };
+    ctx.canvas.text(
+        badge,
+        Rect::new(area.origin.x, area.origin.y + 162.0, area.width(), 24.0),
+        11.5,
+        ctx.canvas.palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+}
+
+fn draw_section_animated(ctx: &mut DemoCtx<'_, '_>) {
+    let progress = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
+    let reduced_motion = ctx.knob(1) > 0.5;
+    let disabled = ctx.knob(2) > 0.5;
+
+    let presets = [
+        ("RefreshSpin", AnimatedIconPreset::RefreshSpin),
+        ("Spinner", AnimatedIconPreset::Spinner),
+        (
+            "Chevron",
+            AnimatedIconPreset::ChevronRotate {
+                from_deg: 0.0,
+                to_deg: 180.0,
+            },
+        ),
+        ("Checkmark", AnimatedIconPreset::CheckmarkDraw),
+        ("Pulse", AnimatedIconPreset::Pulse),
+        ("Menu->Back", AnimatedIconPreset::MenuToBack),
+        ("Menu->Close", AnimatedIconPreset::MenuToClose),
+    ];
+
+    let area = ctx.rect;
+    let gap = 10.0;
+    let cols = presets.len();
+    let card_w = ((area.width() - gap * (cols as f32 - 1.0)) / cols as f32).max(74.0);
+    let card_h = 140.0;
+    let opts = IconRenderOptions::new(Token::ACCENT)
+        .with_size(32.0)
+        .with_disabled(disabled)
+        .with_reduced_motion(reduced_motion);
+
+    for (i, (label, preset)) in presets.iter().enumerate() {
+        let x = area.origin.x + i as f32 * (card_w + gap);
+        let y = area.origin.y + 12.0;
+        let card = Rect::new(x, y, card_w, card_h);
+        ctx.canvas.rect(
+            card,
+            8.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.stroke(card, 8.0, ctx.canvas.palette.border, 1.0);
+        let src = IconSource::Animated(
+            AnimatedIconSource::new(*preset, progress).with_reduced_motion(reduced_motion),
+        );
+        ctx.canvas
+            .icon(Rect::new(x, y + 20.0, card_w, 60.0), &src, opts);
+        ctx.canvas.text(
+            label,
+            Rect::new(x + 4.0, y + 92.0, card_w - 8.0, 24.0),
+            11.0,
+            ctx.canvas.palette.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    let note = if reduced_motion {
+        "Reduced Motion ON: continuous animations snap to static keyframes (0.0 or 1.0)"
+    } else {
+        "Reduced Motion OFF: analytic vector curves animate smoothly with 0 atlas allocations per frame"
+    };
+    ctx.canvas.text(
+        note,
+        Rect::new(area.origin.x, area.origin.y + 170.0, area.width(), 24.0),
+        11.5,
+        ctx.canvas.palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+}

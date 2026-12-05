@@ -19,11 +19,12 @@ pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
 };
-use unbound_gpu::atlas::AtlasSet;
+use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::frame::ManagedExternalTextureDesc;
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Gpu, GpuConfig, PassLayer, Renderer, SceneUpload, Surface, Swapchain};
+use unbound_icons::{IconAtlas, IconAtlasFormat};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
 use unbound_platform::window::{
@@ -553,6 +554,8 @@ struct RunnerHost<A: UnboundApp> {
     frame_metrics: Arc<FrameHitMetrics>,
     theme_set: ThemeSet,
     text: TextSystem,
+    icon_atlas: IconAtlas,
+    icon_frame_counter: u64,
     gpu: Option<GpuResources>,
     init_error: Arc<Mutex<Option<String>>>,
     scene_generation: u64,
@@ -569,7 +572,8 @@ impl<A: UnboundApp> RunnerHost<A> {
 
     fn upload_pending_glyphs(&mut self) {
         let updates = self.text.take_updates();
-        if updates.is_empty() {
+        let icon_uploads = self.icon_atlas.take_pending_uploads();
+        if updates.is_empty() && icon_uploads.is_empty() {
             return;
         }
         let Some(gpu_res) = &self.gpu else {
@@ -580,9 +584,21 @@ impl<A: UnboundApp> RunnerHost<A> {
             self.text.restore_updates(updates);
             return;
         };
-        let uploads = TextSystem::to_gpu_uploads(&updates);
+        let mut uploads = TextSystem::to_gpu_uploads(&updates);
+        uploads.extend(icon_uploads.into_iter().map(|u| AtlasUpload {
+            kind: match u.format {
+                IconAtlasFormat::R8 => AtlasKind::R8,
+                IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
+            },
+            layer: u.layer,
+            x: u.x,
+            y: u.y,
+            width: u.width,
+            height: u.height,
+            data: u.data,
+        }));
         if let Err(err) = atlases.upload_batch(&renderer.gpu, &uploads) {
-            eprintln!("warning: failed to upload glyph atlas batch: {err}");
+            eprintln!("warning: failed to upload glyph/icon atlas batch: {err}");
             self.text.restore_updates(updates);
         }
     }
@@ -1327,7 +1343,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             self.title_icon_slot
         };
         let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
-        let mut canvas = UiCanvas::new(&mut self.text, scale);
+        self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
+        self.icon_atlas.begin_frame(self.icon_frame_counter);
+        let mut canvas = UiCanvas::with_icon_atlas(&mut self.text, &mut self.icon_atlas, scale);
 
         match splash_phase {
             SplashPhase::Showing => {
@@ -1551,6 +1569,8 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         frame_metrics: Arc::new(FrameHitMetrics::new()),
         theme_set: ThemeSet::default_set(),
         text: TextSystem::new(),
+        icon_atlas: IconAtlas::new(),
+        icon_frame_counter: 0,
         gpu: None,
         init_error: Arc::clone(&init_error),
         scene_generation: 0,

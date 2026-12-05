@@ -5,6 +5,7 @@ members = [
     "crates/unbound-abi",
     "crates/unbound-gpu",
     "crates/unbound-vector",
+    "crates/unbound-icons",
     "crates/unbound-text",
     "crates/unbound-world",
     "crates/unbound-layout",
@@ -44,6 +45,7 @@ unbound-math = { path = "crates/unbound-math" }
 unbound-abi = { path = "crates/unbound-abi" }
 unbound-gpu = { path = "crates/unbound-gpu" }
 unbound-vector = { path = "crates/unbound-vector" }
+unbound-icons = { path = "crates/unbound-icons" }
 unbound-text = { path = "crates/unbound-text" }
 unbound-world = { path = "crates/unbound-world" }
 unbound-layout = { path = "crates/unbound-layout" }
@@ -67,6 +69,8 @@ unbound-workspace = { path = "crates/unbound-workspace" }
 
 crossbeam-channel = { version = "0.5", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
+resvg = { version = "0.50", default-features = false }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "debug"] }
 raw-window-handle = "0.6"
@@ -91,6 +95,7 @@ env_logger = "0.11"
 unicode-segmentation = "1.12"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

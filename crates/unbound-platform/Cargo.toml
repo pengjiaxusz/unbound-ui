@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 unbound-math.workspace = true
+unbound-icons.workspace = true
 unbound-gpu.workspace = true
 unbound-a11y.workspace = true
 unbound-input.workspace = true

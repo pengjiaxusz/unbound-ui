@@ -391,7 +391,8 @@ impl Showcase {
             return;
         }
         let updates = self.shell_mut().labels.cache.take_updates();
-        if updates.is_empty() {
+        let icon_uploads = self.shell_mut().labels.icon_atlas.take_pending_uploads();
+        if updates.is_empty() && icon_uploads.is_empty() {
             return;
         }
         let Some(atlases) = &self.atlases else {
@@ -400,7 +401,7 @@ impl Showcase {
         let Some(renderer) = &self.renderer else {
             return;
         };
-        let uploads: Vec<AtlasUpload> = updates
+        let mut uploads: Vec<AtlasUpload> = updates
             .iter()
             .map(|update| {
                 let kind = match update.target {
@@ -418,7 +419,19 @@ impl Showcase {
                 }
             })
             .collect();
-        // 单批次提交：整页文本共用一个暂存缓冲区、一个命令缓冲区与一次队列等待。
+        uploads.extend(icon_uploads.into_iter().map(|u| AtlasUpload {
+            kind: match u.format {
+                unbound_icons::IconAtlasFormat::R8 => AtlasKind::R8,
+                unbound_icons::IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
+            },
+            layer: u.layer,
+            x: u.x,
+            y: u.y,
+            width: u.width,
+            height: u.height,
+            data: u.data,
+        }));
+        // 单批次提交：整页文本与图标共用一个暂存缓冲区、一个命令缓冲区与一次队列等待。
         // 逐字形上传会按每个字符停顿一次管线。
         //
         //
@@ -2237,7 +2250,7 @@ mod tests {
     fn the_gallery_starts_on_home_with_a_full_catalogue() {
         let app = GalleryApp::new();
         assert_eq!(app.state.active_page, PageId::Home);
-        assert_eq!(PageId::ALL.len(), 28);
+        assert_eq!(PageId::ALL.len(), 29);
         assert!(!PageId::Home.examples().is_empty());
         assert!(PageId::Telemetry.examples().len() >= 2);
         assert!(!PageId::Systems.examples().is_empty());
